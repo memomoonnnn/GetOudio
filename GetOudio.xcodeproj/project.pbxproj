@@ -58,7 +58,6 @@
 		7E4140D91A905E5B8076794C /* AppConstants.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74D3AADF75639B9295A0B4BF /* AppConstants.swift */; };
 		80A877F95C99E226655664B6 /* GetOudioFinderExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = E71B1DAE2F34CAAE4261B2F0 /* GetOudioFinderExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		829012AF3ECE70192BB998F8 /* AppleMusicQEMUProcess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18C232BC573E4138EBDCC3CD /* AppleMusicQEMUProcess.swift */; };
-		84E264F729CDCBA406A0C041 /* ColimaDockerRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C389A0C8BA4A129E65FAEA3 /* ColimaDockerRuntime.swift */; };
 		871AEE624B1C96CAEF41517C /* BackgroundTaskCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB83BE0B73035F401DA9D0DB /* BackgroundTaskCoordinator.swift */; };
 		893000D007353B9BF9F71CBC /* SystemExtensionSettingsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 280B0F7AC8A13D4928A4F3EF /* SystemExtensionSettingsModel.swift */; };
 		8A2E661CDF858F0C513EA975 /* DiagnosticLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 80F5F247C72D46445AD92B40 /* DiagnosticLog.swift */; };
@@ -246,7 +245,6 @@
 		15D5E1EEA66101087B2B76A2 /* LaunchAgents */ = {isa = PBXFileReference; lastKnownFileType = folder; name = LaunchAgents; path = GetOudio/Resources/LaunchAgents; sourceTree = SOURCE_ROOT; };
 		18C232BC573E4138EBDCC3CD /* AppleMusicQEMUProcess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleMusicQEMUProcess.swift; sourceTree = "<group>"; };
 		1A77C371986D7FC6E0D024B5 /* OpenWithPresetMenuController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenWithPresetMenuController.swift; sourceTree = "<group>"; };
-		1C389A0C8BA4A129E65FAEA3 /* ColimaDockerRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColimaDockerRuntime.swift; sourceTree = "<group>"; };
 		218718BFCE1EB8C4B99AED9F /* Dependency.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dependency.swift; sourceTree = "<group>"; };
 		21A23B92406F8183901D2051 /* NotificationEventQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationEventQueue.swift; sourceTree = "<group>"; };
 		260A59E1B28DDC4E921E9C39 /* FinderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinderSync.swift; sourceTree = "<group>"; };
@@ -546,7 +544,6 @@
 				FCE6C13E6BA94A818DA3068B /* AudioConversionService.swift */,
 				4E47B2588EBD287E81408F05 /* BackgroundAgentCommands.swift */,
 				A30A66B4043A90A2A6DCA3B8 /* BackgroundAgentXPC.swift */,
-				1C389A0C8BA4A129E65FAEA3 /* ColimaDockerRuntime.swift */,
 				13B4DFE9D95E437DC5C2FDBF /* ConversionActionFactory.swift */,
 				88FFAF2F427E7BBA50C57633 /* DependencyManager.swift */,
 				7F29A548AD0635BE90D34456 /* JobQueue.swift */,
@@ -1033,7 +1030,6 @@
 				AD82AD58BE8240DDF4201215 /* AudioConversionService.swift in Sources */,
 				508F0AA227AD4D4A205E9B39 /* BackgroundAgentCommands.swift in Sources */,
 				A0B3EC2028D3986EEBF81F87 /* BackgroundAgentXPC.swift in Sources */,
-				84E264F729CDCBA406A0C041 /* ColimaDockerRuntime.swift in Sources */,
 				CBD2CF1093293B2DB633A1F5 /* ConversionActionFactory.swift in Sources */,
 				AFFB08D96001497CFBF8AC88 /* ConversionPreset.swift in Sources */,
 				D3B2A574D58BB6A994DDC271 /* Dependency.swift in Sources */,

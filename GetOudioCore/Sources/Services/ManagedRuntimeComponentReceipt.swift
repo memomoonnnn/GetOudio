@@ -41,20 +41,17 @@ public struct ManagedRuntimeComponentReceipt: Codable, Equatable, Sendable {
     public var version: String
     public var artifactSHA256: String?
     public var installedAt: Date
-    public var activeImageID: String?
 
     public init(
         component: AppleMusicRuntimeComponent,
         version: String,
         artifactSHA256: String? = nil,
-        installedAt: Date = Date(),
-        activeImageID: String? = nil
+        installedAt: Date = Date()
     ) {
         self.component = component
         self.version = version
         self.artifactSHA256 = artifactSHA256
         self.installedAt = installedAt
-        self.activeImageID = activeImageID
     }
 }
 
@@ -87,9 +84,21 @@ public final class ManagedRuntimeComponentReceiptStore {
         return receipt.version == spec.targetVersion ? .current : .updateAvailable
     }
 
+    // Older installations stored retired components alongside the QEMU receipt.
+    // Decode known keys independently so one obsolete entry cannot invalidate it.
+    private struct Entry: Decodable {
+        let receipt: ManagedRuntimeComponentReceipt?
+
+        init(from decoder: Decoder) {
+            receipt = try? ManagedRuntimeComponentReceipt(from: decoder)
+        }
+    }
+
     private func receipts() -> [String: ManagedRuntimeComponentReceipt] {
-        guard let data = try? Data(contentsOf: url) else { return [:] }
-        return (try? JSONDecoder().decode([String: ManagedRuntimeComponentReceipt].self, from: data)) ?? [:]
+        guard let data = try? Data(contentsOf: url),
+              let entries = try? JSONDecoder().decode([String: Entry].self, from: data)
+        else { return [:] }
+        return entries.compactMapValues(\.receipt).filter { $0.key == $0.value.component.rawValue }
     }
 }
 

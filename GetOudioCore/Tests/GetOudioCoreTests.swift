@@ -1709,40 +1709,6 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertTrue(result.standardOutput.contains("tick"))
     }
 
-    func testAppleMusicWrapperInitializationMatchesUpstreamLoginFlow() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        let store = SettingsStore(defaults: defaults)
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: store, resourceRoot: nil)
-        let wrapper = AppleMusicWrapperRuntime(runtimeManager: manager, settingsStore: store)
-        let mount = "\(root.path)/rootfs/data:/app/rootfs/data"
-        let arguments = wrapper.initializationDockerArguments(
-            username: "user@example.com",
-            password: "password",
-            mount: mount
-        )
-
-        XCTAssertEqual(arguments, [
-            "run", "--detach",
-            "--privileged",
-            "--platform", ManagedDockerImage.appleMusicWrapper.platform,
-            "--name", "get-oudio-wrapper-login",
-            "-v", mount,
-            "--entrypoint", "./wrapper",
-            ManagedDockerImage.appleMusicWrapper.imageName,
-            "-L", "user@example.com:password",
-            "-F",
-            "-H", "0.0.0.0"
-        ])
-        XCTAssertFalse(arguments.contains("--rm"))
-    }
-
     func testQEMUStatusRequiresAuthenticatedRegions() {
         XCTAssertTrue(AppleMusicQEMUProcess.statusIsReady(Data(#"{"code":0,"data":{"regions":["jp"]}}"#.utf8)))
         XCTAssertFalse(AppleMusicQEMUProcess.statusIsReady(Data(#"{"code":0,"data":{"regions":[]}}"#.utf8)))
@@ -1766,7 +1732,7 @@ final class GetOudioCoreTests: XCTestCase {
     func testQEMUComponentStatusUsesOnlyPackageAndReceipt() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: nil, resourceRoot: nil, backend: .qemu)
+        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: nil, resourceRoot: nil)
         let required = [
             manager.qemuURL,
             manager.qemuDirectory.appendingPathComponent("vmlinuz-lite-qemu"),
@@ -1785,6 +1751,55 @@ final class GetOudioCoreTests: XCTestCase {
             ManagedRuntimeComponentReceipt(component: .wrapperQEMU, version: AppleMusicRuntimeManager.qemuVersion)
         )
         XCTAssertTrue(manager.localComponentStatuses()[0].isReady)
+    }
+
+    func testQEMUReceiptSurvivesRetiredComponentEntries() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ManagedRuntimeComponentReceiptStore(rootURL: root)
+        let mixed = Data("""
+        {
+          "docker": {"component":"docker","version":"old","installedAt":0},
+          "wrapperQEMU": {"component":"wrapperQEMU","version":"current","installedAt":1}
+        }
+        """.utf8)
+        try mixed.write(to: store.url)
+        XCTAssertEqual(store.receipt(for: .wrapperQEMU)?.version, "current")
+        XCTAssertEqual(try Data(contentsOf: store.url), mixed)
+        try store.save(.init(component: .wrapperQEMU, version: "updated"))
+        let saved = try JSONDecoder().decode([String: ManagedRuntimeComponentReceipt].self, from: Data(contentsOf: store.url))
+        XCTAssertEqual(Array(saved.keys), ["wrapperQEMU"])
+        XCTAssertEqual(saved["wrapperQEMU"]?.version, "updated")
+    }
+
+    func testQEMURejectsDirectoryInPlaceOfExecutable() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: nil)
+        try FileManager.default.createDirectory(at: manager.qemuURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: manager.wrapperDataDirectory, withIntermediateDirectories: true)
+        for url in [manager.qemuDataImageURL, manager.qemuDirectory.appendingPathComponent("vmlinuz-lite-qemu"),
+                    manager.qemuDirectory.appendingPathComponent("lite-initramfs.cpio.gz")] {
+            try Data().write(to: url)
+        }
+        try ManagedRuntimeComponentReceiptStore(rootURL: root).save(
+            .init(component: .wrapperQEMU, version: AppleMusicRuntimeManager.qemuVersion)
+        )
+        XCTAssertEqual(manager.localComponentStatuses().first?.updateState, .missing)
+    }
+
+    func testQEMULoginIgnoresOldMarkerAndRejectsUnsolicitedCode() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: nil)
+        let wrapper = AppleMusicWrapperRuntime(runtimeManager: manager)
+        try FileManager.default.createDirectory(at: manager.wrapperDataDirectory, withIntermediateDirectories: true)
+        let marker = manager.wrapperDataDirectory.appendingPathComponent(".login-completed")
+        try Data().write(to: marker)
+        let status = await wrapper.loginStatus()
+        XCTAssertFalse(status.isAuthenticated)
+        XCTAssertThrowsError(try wrapper.writeVerificationCode("000000"))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: manager.wrapperDataDirectory.path), [marker.lastPathComponent])
     }
 
     func testQEMUInstallPreservesMutableDiskOnSecondInstall() async throws {
@@ -1818,8 +1833,7 @@ final class GetOudioCoreTests: XCTestCase {
             settingsStore: SettingsStore(defaults: defaults),
             resourceRoot: nil,
             qemuArtifactURL: archive,
-            qemuArtifactSHA256: try ManagedRuntimeArtifactVerifier.sha256(of: archive),
-            backend: .qemu
+            qemuArtifactSHA256: try ManagedRuntimeArtifactVerifier.sha256(of: archive)
         )
         let first = try await manager.installManagedRuntime()
         XCTAssertEqual(first.installedComponents, [.wrapperQEMU])
@@ -1834,45 +1848,14 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: manager.qemuDataImageURL).prefix(4), Data("keep".utf8))
     }
 
-    func testAppleMusicWrapperRewritesLoopbackSystemProxyForColima() {
-        let proxy = AppleMusicWrapperRuntime.proxyURL(from: [
+    func testAppleMusicWrapperRewritesLoopbackSystemProxyForQEMU() {
+        let proxy = AppleMusicQEMUProcess.proxyURL(from: [
             kCFNetworkProxiesHTTPSEnable as String: 1,
             kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
             kCFNetworkProxiesHTTPSPort as String: 7897
         ])
 
-        XCTAssertEqual(proxy?.absoluteString, "http://host.lima.internal:7897")
-    }
-
-    func testAppleMusicWrapperLogSummaryFiltersLinkerNoiseAndKeepsFailure() {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        let store = SettingsStore(defaults: defaults)
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let wrapper = AppleMusicWrapperRuntime(
-            runtimeManager: AppleMusicRuntimeManager(rootURL: root, settingsStore: store, resourceRoot: nil),
-            settingsStore: store
-        )
-        let summary = wrapper.wrapperLogSummary(
-            "WARNING: linker: unused DT entry\n[+] starting...\n[!] login failed\n"
-        )
-
-        XCTAssertTrue(summary.contains("filtered 1 Android linker warnings"))
-        XCTAssertFalse(summary.contains("unused DT entry"))
-        XCTAssertTrue(summary.contains("[!] login failed"))
-    }
-
-    func testAppleMusicWrapperLoginStatusRecognizesWaitingForVerificationCode() {
-        let status = AppleMusicWrapperRuntime.loginStatus(
-            logs: "[.] credentialHandler: {2FA: true}\n[!] Waiting for input...",
-            isRunning: true,
-            hasCompletedMarker: false
-        )
-
-        XCTAssertEqual(status.phase, .waitingForVerificationCode)
-        XCTAssertTrue(status.canSubmitVerificationCode)
-        XCTAssertTrue(status.isInProgress)
+        XCTAssertEqual(proxy?.absoluteString, "http://10.0.2.2:7897")
     }
 
     func testAppleMusicWrapperLoginPollingPublishesVerificationStateAfterStarting() async {
@@ -1892,46 +1875,6 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(phases, [.starting, .waitingForVerificationCode, .authenticated])
     }
 
-    func testAppleMusicWrapperLoginStatusDoesNotKeepStoppedContainerWaitingForCode() {
-        let status = AppleMusicWrapperRuntime.loginStatus(
-            logs: "[.] credentialHandler: {2FA: true}\n[!] Waiting for input...\n[!] Failed to get 2FA Code in 60s. Exiting...",
-            isRunning: false,
-            hasCompletedMarker: false
-        )
-
-        XCTAssertEqual(status.phase, .failed)
-        XCTAssertFalse(status.isInProgress)
-    }
-
-    func testAppleMusicWrapperLoginStatusRecognizesAuthenticationAndFailure() {
-        let keyServerReady = AppleMusicWrapperRuntime.loginStatus(
-            logs: "[+] account info cached successfully\n[!] listening key request on 0.0.0.0:40020",
-            isRunning: true,
-            hasCompletedMarker: false
-        )
-        let cachedOnly = AppleMusicWrapperRuntime.loginStatus(
-            logs: "[+] account info cached successfully",
-            isRunning: true,
-            hasCompletedMarker: false
-        )
-        let failed = AppleMusicWrapperRuntime.loginStatus(
-            logs: "[!] auth failed: response type 4\n[!] login failed",
-            isRunning: false,
-            hasCompletedMarker: false
-        )
-        let legacySuccessMarkerOnly = AppleMusicWrapperRuntime.loginStatus(
-            logs: "[.] response type 6",
-            isRunning: true,
-            hasCompletedMarker: false
-        )
-
-        XCTAssertTrue(keyServerReady.isAuthenticated)
-        XCTAssertEqual(cachedOnly.phase, .starting)
-        XCTAssertEqual(failed.phase, .failed)
-        XCTAssertFalse(failed.isInProgress)
-        XCTAssertEqual(legacySuccessMarkerOnly.phase, .starting)
-    }
-
     func testAppleMusicWrapperVerificationCodeSubmissionIsInProgressButCannotBeSubmittedTwice() {
         let status = AppleMusicWrapperLoginStatus(
             phase: .verificationCodeSubmitted,
@@ -1943,169 +1886,6 @@ final class GetOudioCoreTests: XCTestCase {
     }
 
 
-    func testAppleMusicWrapperLoginStatusPrefersPersistedCompletionMarker() {
-        let status = AppleMusicWrapperRuntime.loginStatus(
-            logs: "",
-            isRunning: false,
-            hasCompletedMarker: true
-        )
-
-        XCTAssertEqual(status.phase, .authenticated)
-        XCTAssertEqual(status.message, "初始化已完成")
-    }
-
-    func testAppleMusicWrapperClearsStaleVerificationCode() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        let store = SettingsStore(defaults: defaults)
-        defer {
-            try? FileManager.default.removeItem(at: root)
-            defaults.removePersistentDomain(forName: suiteName)
-        }
-
-        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: store, resourceRoot: nil)
-        let wrapper = AppleMusicWrapperRuntime(runtimeManager: manager, settingsStore: store)
-        try wrapper.writeVerificationCode("123456")
-        let codeURL = try wrapper.verificationCodeURL()
-        let legacyCodeURL = try wrapper.dataDirectory().appendingPathComponent("2fa.txt")
-        try Data("legacy".utf8).write(to: legacyCodeURL)
-        XCTAssertEqual(
-            codeURL.path,
-            root.appendingPathComponent("wrapper-data/rootfs/data/data/com.apple.android.music/files/2fa.txt").path
-        )
-        XCTAssertTrue(FileManager.default.fileExists(atPath: codeURL.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyCodeURL.path))
-
-        try wrapper.clearVerificationCode()
-
-        XCTAssertFalse(FileManager.default.fileExists(atPath: codeURL.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyCodeURL.path))
-    }
-
-    func testAppleMusicWrapperIsManagedDockerImage() {
-        XCTAssertEqual(
-            ManagedDockerImage.appleMusicWrapper.imageName,
-            "get-oudio/wrapper:\(AppleMusicRuntimeManager.wrapperVersion)"
-        )
-        XCTAssertEqual(ManagedDockerImage.appleMusicWrapper.platform, "linux/amd64")
-        XCTAssertEqual(
-            ManagedDockerImage.appleMusicWrapper.upstreamURL.absoluteString,
-            "https://github.com/WorldObservationLog/wrapper"
-        )
-        XCTAssertFalse(BundledComponent.allCases.map(\.rawValue).contains("appleMusicWrapper"))
-    }
-
-    func testAppleMusicWrapperRecognizesLegacyImageNamesForMigration() {
-        XCTAssertEqual(
-            ManagedDockerImage.appleMusicWrapper.legacyImageNames,
-            [
-                "ghcr.io/itouakirai/wrapper:arm",
-                "ghcr.io/itouakirai/wrapper:x86"
-            ]
-        )
-        XCTAssertEqual(
-            AppleMusicWrapperRuntime.legacyServerContainerNames,
-            ["get-oudio-wrapper-rollback"]
-        )
-    }
-
-    func testDockerBuildxIsPinnedAndWrapperBuildUsesBuildKit() throws {
-        XCTAssertEqual(AppleMusicRuntimeManager.dockerBuildxVersion, "v0.36.1")
-        XCTAssertEqual(
-            try AppleMusicRuntimeManager.dockerBuildxDownloadURL(architecture: "arm64").absoluteString,
-            "https://github.com/docker/buildx/releases/download/v0.36.1/buildx-v0.36.1.darwin-arm64"
-        )
-        XCTAssertEqual(
-            try AppleMusicRuntimeManager.dockerBuildxSHA256(architecture: "arm64"),
-            "214cdc36788602862dbc82b523d58648b4585c7b0ff95218b0817c44db5573d7"
-        )
-        XCTAssertEqual(
-            try AppleMusicRuntimeManager.dockerBuildxSHA256(architecture: "x86_64"),
-            "52a39ee4012d18f83373656712102ebda55656121dcdabbbb1ccfbd41b7debe8"
-        )
-
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: SettingsStore(defaults: defaults), resourceRoot: nil)
-
-        XCTAssertEqual(
-            manager.dockerBuildxURL.path,
-            root.appendingPathComponent("docker-config/cli-plugins/docker-buildx").path
-        )
-        XCTAssertEqual(manager.wrapperBuildDockerArguments(contextPath: "/tmp/wrapper"), [
-            "buildx", "build",
-            "--load",
-            "--platform", "linux/amd64",
-            "--label", "com.shengjiacheng.getoudio.component=wrapper",
-            "--label", "com.shengjiacheng.getoudio.version=\(AppleMusicRuntimeManager.wrapperVersion)",
-            "--tag", ManagedDockerImage.appleMusicWrapper.imageName,
-            "/tmp/wrapper"
-        ])
-    }
-
-    func testColimaVMConfigurationMigrationIsPinnedToVZRosetta() throws {
-        XCTAssertEqual(AppleMusicRuntimeManager.colimaVMArchitecture, "aarch64")
-        XCTAssertEqual(AppleMusicRuntimeManager.colimaVMType, "vz")
-        XCTAssertEqual(AppleMusicRuntimeManager.colimaRuntimeRevision, "v0.10.3-aarch64-vz-rosetta-vm2")
-        XCTAssertEqual(
-            AppleMusicRuntimeManager.managedComponentSpec(for: .colima)?.targetVersion,
-            AppleMusicRuntimeManager.colimaRuntimeRevision
-        )
-        XCTAssertEqual(
-            AppleMusicRuntimeManager.colimaVMArchitecture(
-                fromListJSON: "{\"name\":\"default\",\"arch\":\"aarch64\"}"
-            ),
-            "aarch64"
-        )
-        XCTAssertEqual(
-            AppleMusicRuntimeManager.colimaVMArchitecture(
-                fromListJSON: "[{\"name\":\"default\",\"arch\":\"aarch64\"}]"
-            ),
-            "aarch64"
-        )
-        XCTAssertNil(AppleMusicRuntimeManager.colimaVMArchitecture(fromListJSON: "not-json"))
-    }
-
-    func testAppleMusicWrapperServerArgumentsExposeAllRequiredPorts() throws {
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: SettingsStore(defaults: defaults), resourceRoot: nil)
-        let wrapper = AppleMusicWrapperRuntime(runtimeManager: manager, settingsStore: SettingsStore(defaults: defaults))
-        let mount = "\(root.path)/rootfs/data:/app/rootfs/data"
-
-        XCTAssertEqual(wrapper.serverDockerArguments(mount: mount), [
-            "run", "-d",
-            "--privileged",
-            "--platform", "linux/amd64",
-            "--name", "get-oudio-wrapper",
-            "-v", mount,
-            "-p", "10020:10020",
-            "-p", "20020:20020",
-            "-p", "30020:30020",
-            "-p", "40020:40020",
-            "--entrypoint", "./wrapper",
-            ManagedDockerImage.appleMusicWrapper.imageName,
-            "-H", "0.0.0.0"
-        ])
-        XCTAssertEqual(wrapper.keyServerHealthCheckArguments(), [
-            "--silent",
-            "--show-error",
-            "--output", "/dev/null",
-            "--write-out", "%{http_code}",
-            "--max-time", "3",
-            "http://127.0.0.1:40020/"
-        ])
-    }
-
     func testAppleMusicWrapperClearsOnlyPersistedInitializationMarker() throws {
         let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
@@ -2115,41 +1895,23 @@ final class GetOudioCoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: SettingsStore(defaults: defaults), resourceRoot: nil)
-        let wrapper = AppleMusicWrapperRuntime(runtimeManager: manager, settingsStore: SettingsStore(defaults: defaults))
-        let dataDirectory = root.appendingPathComponent("wrapper-data/rootfs/data", isDirectory: true)
-        let marker = root.appendingPathComponent("wrapper-data/.login-completed")
+        let wrapper = AppleMusicQEMUProcess(runtimeManager: manager)
+        let dataDirectory = manager.wrapperDataDirectory
+        let marker = root.appendingPathComponent("wrapper-data/.qemu-login-completed")
         try FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         try Data().write(to: marker)
-        try Data("preserved".utf8).write(to: dataDirectory.appendingPathComponent("account.bin"))
+        try Data("preserved".utf8).write(to: manager.qemuDataImageURL)
 
         try wrapper.clearAuthenticationState()
 
         XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: dataDirectory.appendingPathComponent("account.bin").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: manager.qemuDataImageURL.path))
     }
 
     func testGenericRuntimeDependenciesDoNotIncludeAppleMusicRuntime() {
         XCTAssertEqual(RuntimeDependency.allCases, [.ffmpeg])
         XCTAssertEqual(RuntimeDependency.ffmpeg.displayName, "ffmpeg")
         XCTAssertEqual(RuntimeDependency.ffmpeg.bundledRelativePath, "ffmpeg/ffmpeg")
-    }
-
-    func testColimaRuntimeStatusDistinguishesStoppedRuntimeFromMissingRuntime() {
-        let stoppedRuntime = ColimaRuntimeStatus(
-            dockerPath: "/managed/bin/docker",
-            colimaPath: "/managed/bin/colima",
-            isRunning: false,
-            detail: "Colima 未运行，使用 Apple Music 时会在后台启动"
-        )
-        let missingRuntime = ColimaRuntimeStatus(
-            dockerPath: "/managed/bin/docker",
-            colimaPath: nil,
-            isRunning: false,
-            detail: "未安装 Colima"
-        )
-
-        XCTAssertTrue(stoppedRuntime.canStartOnDemand)
-        XCTAssertFalse(missingRuntime.canStartOnDemand)
     }
 
     func testBundledComponentManagerResolvesExecutableInsideResourceRoot() throws {
@@ -2166,70 +1928,10 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(try manager.executableURL(for: .ncmdump), executable)
     }
 
-    func testAppleMusicRuntimeManagedPathsAndEnvironment() throws {
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let manager = AppleMusicRuntimeManager(
-            rootURL: root,
-            settingsStore: SettingsStore(defaults: defaults),
-            resourceRoot: nil
-        )
-        let environment = manager.runtimeEnvironment()
-
-        XCTAssertEqual(manager.binDirectory.path, root.appendingPathComponent("bin").path)
-        XCTAssertEqual(manager.colimaHomeDirectory.path, root.appendingPathComponent("colima-home").path)
-        XCTAssertEqual(environment["COLIMA_HOME"], root.appendingPathComponent("colima-home").path)
-        XCTAssertEqual(environment["COLIMA_CACHE_HOME"], root.appendingPathComponent("colima-cache").path)
-        XCTAssertEqual(environment["LIMA_HOME"], root.appendingPathComponent("lima-home").path)
-        XCTAssertEqual(environment["DOCKER_CONFIG"], root.appendingPathComponent("docker-config").path)
-        XCTAssertTrue(environment["PATH"]?.contains(root.appendingPathComponent("bin").path) == true)
-        XCTAssertTrue(environment["PATH"]?.contains(root.appendingPathComponent("gpac").path) == true)
-    }
-
-    func testAppleMusicRuntimeAcceptsShortVMStatePaths() {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let vmRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        let colimaHome = vmRoot.appendingPathComponent("Colima", isDirectory: true)
-        let limaHome = vmRoot.appendingPathComponent("Lima", isDirectory: true)
-        let manager = AppleMusicRuntimeManager(
-            rootURL: root,
-            colimaHomeDirectory: colimaHome,
-            limaHomeDirectory: limaHome,
-            settingsStore: SettingsStore(defaults: defaults),
-            resourceRoot: nil
-        )
-
-        XCTAssertEqual(manager.runtimeEnvironment()["COLIMA_HOME"], colimaHome.path)
-        XCTAssertEqual(manager.runtimeEnvironment()["LIMA_HOME"], limaHome.path)
-    }
-
-    func testAppleMusicRuntimeUsesSandboxApplicationSupportDirectoryForVMState() {
-        let expected = AgentDataStore.defaultRootURL
-            .appendingPathComponent("AM", isDirectory: true)
-
-        XCTAssertEqual(AppleMusicRuntimeManager.defaultVMStateRootURL, expected)
-    }
-
-    func testAppleMusicRuntimeHasOfficialDefaultGPACPackage() {
-        XCTAssertEqual(
-            AppleMusicRuntimeManager.gpacDefaultPackageURL.absoluteString,
-            "https://download.tsi.telecom-paristech.fr/gpac/new_builds/gpac_latest_head_macos.pkg"
-        )
-        XCTAssertEqual(AppleMusicRuntimeManager.gpacDefaultPackageURL.pathExtension, "pkg")
-    }
-
     func testAppleMusicRuntimeDownloadArgumentsPreservePartialFileAcrossRetries() {
-        let partial = URL(fileURLWithPath: "/tmp/gpac-runtime.pkg.part")
+        let partial = URL(fileURLWithPath: "/tmp/wrapper-lite.zip.part")
         let arguments = AppleMusicRuntimeManager.downloadArguments(
-            url: AppleMusicRuntimeManager.gpacDefaultPackageURL,
+            url: AppleMusicRuntimeManager.qemuArtifactURL,
             partial: partial
         )
 
@@ -2241,21 +1943,6 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(arguments[arguments.firstIndex(of: "--speed-time")! + 1], "120")
         XCTAssertEqual(arguments[arguments.firstIndex(of: "--output")! + 1], partial.path)
         XCTAssertEqual(AppleMusicRuntimeManager.downloadAttemptCount, 9)
-    }
-
-    func testAppleMusicRuntimeWorkerRequestCarriesGPACOverride() throws {
-        let request = AppleMusicRuntimeWorkerRequest(
-            id: UUID(),
-            command: .install,
-            resourceRootPath: "/tmp/resources",
-            gpacPackageURLOverride: "https://example.com/gpac-runtime.pkg"
-        )
-        let decoded = try JSONDecoder().decode(
-            AppleMusicRuntimeWorkerRequest.self,
-            from: JSONEncoder().encode(request)
-        )
-
-        XCTAssertEqual(decoded.gpacPackageURLOverride, "https://example.com/gpac-runtime.pkg")
     }
 
     func testAppleMusicRuntimeWorkerRequestKeepsCredentialsInXPCPayloadOnly() throws {
@@ -2367,90 +2054,15 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(decoded.serviceIdentity, identity)
     }
 
-    func testAppleMusicRuntimePrefersOfficialGPACModulesDirectory() throws {
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let manager = AppleMusicRuntimeManager(
-            rootURL: root,
-            settingsStore: SettingsStore(defaults: defaults),
-            resourceRoot: nil
-        )
-        let modules = manager.gpacDirectory.appendingPathComponent("modules", isDirectory: true)
-        try FileManager.default.createDirectory(at: modules, withIntermediateDirectories: true)
-
-        XCTAssertEqual(manager.runtimeEnvironment()["GPAC_MODULES_PATH"], modules.path)
-    }
-
-    func testAppleMusicRuntimeInstallSkipsVerifiedComponents() async throws {
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let store = SettingsStore(defaults: defaults)
-        let wrapperStatus = ManagedDockerImageStatus(
-            image: .appleMusicWrapper,
-            isAvailable: true,
-            detail: "test wrapper"
-        )
-        let manager = AppleMusicRuntimeManager(
-            rootURL: root,
-            settingsStore: store,
-            resourceRoot: nil,
-            wrapperImageInstaller: { _ in (wrapperStatus, false) }
-        )
-        let executable = Data("#!/bin/sh\nexit 0\n".utf8)
-        let colimaExecutable = Data("#!/bin/sh\nif [ \"$1\" = \"list\" ]; then echo '{\"arch\":\"x86_64\"}'; fi\nexit 0\n".utf8)
-        for url in [manager.colimaURL, manager.limaURL, manager.limactlURL, manager.dockerURL, manager.dockerBuildxURL, manager.mp4BoxURL] {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: url.path, contents: url == manager.colimaURL ? colimaExecutable : executable)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        }
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("share/lima", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-        let receiptStore = ManagedRuntimeComponentReceiptStore(rootURL: root)
-        for component in [.colima, .lima, .docker, .dockerBuildx, .gpac] as [AppleMusicRuntimeComponent] {
-            let spec = try XCTUnwrap(AppleMusicRuntimeManager.managedComponentSpec(for: component))
-            try receiptStore.save(ManagedRuntimeComponentReceipt(component: component, version: spec.targetVersion))
-        }
-        let downloads = manager.downloadsDirectory
-        try FileManager.default.createDirectory(
-            at: downloads.appendingPathComponent("gpac-stale/expanded", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-        try Data("archive".utf8).write(to: downloads.appendingPathComponent("gpac-runtime.pkg"))
-        try Data("partial".utf8).write(to: downloads.appendingPathComponent("gpac-runtime.pkg.part"))
-        let colimaCaches = manager.colimaCacheDirectory.appendingPathComponent("caches", isDirectory: true)
-        try FileManager.default.createDirectory(at: colimaCaches, withIntermediateDirectories: true)
-        try Data("base-image".utf8).write(to: colimaCaches.appendingPathComponent("cached-image"))
-
-        let result = try await manager.installManagedRuntime()
-
-        XCTAssertTrue(result.installedComponents.isEmpty)
-        XCTAssertEqual(result.messages.filter { $0.contains("跳过") }.count, 6)
-        XCTAssertTrue(store.isAppleMusicDownloadEnabled)
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: downloads.path), [])
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: colimaCaches.path), [])
-    }
-
     func testAppleMusicRuntimeProgressCarriesLiveStatuses() throws {
         let status = AppleMusicRuntimeComponentStatus(
-            component: .docker,
+            component: .wrapperQEMU,
             isReady: true,
-            resolvedPath: "/tmp/docker",
-            detail: "/tmp/docker"
+            resolvedPath: "/tmp/qemu-system-x86_64",
+            detail: "/tmp/qemu-system-x86_64"
         )
         let progress = AppleMusicRuntimeProgress(
-            message: "Docker CLI 已就绪",
+            message: "wrapper-lite QEMU 已就绪",
             completedUnitCount: 3,
             totalUnitCount: 5,
             isActive: true,
@@ -2467,84 +2079,21 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(decoded.fractionCompleted, 0.6)
     }
 
-    func testAppleMusicRuntimeStatusesPreferManagedExecutables() throws {
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let manager = AppleMusicRuntimeManager(
-            rootURL: root,
-            settingsStore: SettingsStore(defaults: defaults),
-            resourceRoot: nil
-        )
-        for url in [manager.dockerURL, manager.dockerBuildxURL, manager.colimaURL, manager.limaURL, manager.limactlURL, manager.mp4BoxURL] {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: url.path, contents: Data("#!/bin/sh\nexit 0\n".utf8))
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
-        }
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("share/lima", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-        let receiptStore = ManagedRuntimeComponentReceiptStore(rootURL: root)
-        for component in [.colima, .lima, .docker, .dockerBuildx, .gpac, .wrapperImage] as [AppleMusicRuntimeComponent] {
-            let spec = try XCTUnwrap(AppleMusicRuntimeManager.managedComponentSpec(for: component))
-            try receiptStore.save(ManagedRuntimeComponentReceipt(component: component, version: spec.targetVersion))
-        }
-
-        let statuses = manager.componentStatuses()
-        let readyIDs = Set(statuses.filter(\.isReady).map(\.component))
-
-        XCTAssertTrue(readyIDs.contains(.docker))
-        XCTAssertTrue(readyIDs.contains(.dockerBuildx))
-        XCTAssertTrue(readyIDs.contains(.colima))
-        XCTAssertTrue(readyIDs.contains(.lima))
-        XCTAssertTrue(readyIDs.contains(.gpac))
-        XCTAssertEqual(statuses.first { $0.component == .gpac }?.resolvedPath, manager.mp4BoxURL.path)
-        XCTAssertEqual(
-            statuses.first { $0.component == .wrapperImage }?.resolvedPath,
-            AppleMusicRuntimeManager.defaultVMStateRootURL.path
-        )
-
-        let wrapperStatuses = manager.componentStatuses(
-            wrapperStatus: ManagedDockerImageStatus(
-                image: .appleMusicWrapper,
-                isAvailable: true,
-                detail: "wrapper image ready"
-            )
-        )
-        XCTAssertEqual(
-            wrapperStatuses.first { $0.component == .wrapperImage }?.resolvedPath,
-            AppleMusicRuntimeManager.defaultVMStateRootURL.path
-        )
-
-        let localStatuses = manager.localComponentStatuses()
-        let localWrapper = try XCTUnwrap(localStatuses.first { $0.component == .wrapperImage })
-        XCTAssertTrue(localWrapper.isReady)
-        XCTAssertEqual(
-            localWrapper.detail,
-            "已根据本地安装记录确认；运行时将在实际使用时复查"
-        )
-    }
-
     func testManagedRuntimeReceiptStatesAndArtifactHash() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
         let store = ManagedRuntimeComponentReceiptStore(rootURL: root)
-        let spec = try XCTUnwrap(AppleMusicRuntimeManager.managedComponentSpec(for: .wrapperImage))
+        let spec = try XCTUnwrap(AppleMusicRuntimeManager.managedComponentSpec(for: .wrapperQEMU))
         XCTAssertEqual(store.updateState(for: spec, isInstalled: false), .missing)
         XCTAssertEqual(store.updateState(for: spec, isInstalled: true), .legacy)
 
-        try store.save(ManagedRuntimeComponentReceipt(component: .wrapperImage, version: "old"))
+        try store.save(ManagedRuntimeComponentReceipt(component: .wrapperQEMU, version: "old"))
         XCTAssertEqual(store.updateState(for: spec, isInstalled: true), .updateAvailable)
-        try store.save(ManagedRuntimeComponentReceipt(component: .wrapperImage, version: spec.targetVersion))
+        try store.save(ManagedRuntimeComponentReceipt(component: .wrapperQEMU, version: spec.targetVersion))
         XCTAssertEqual(store.updateState(for: spec, isInstalled: true), .current)
         XCTAssertEqual(
-            ManagedRuntimeComponentReceiptStore(rootURL: root).receipt(for: .wrapperImage)?.version,
+            ManagedRuntimeComponentReceiptStore(rootURL: root).receipt(for: .wrapperQEMU)?.version,
             spec.targetVersion
         )
 
@@ -2554,18 +2103,6 @@ final class GetOudioCoreTests: XCTestCase {
             try ManagedRuntimeArtifactVerifier.sha256(of: artifact),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         )
-    }
-
-    func testAppleMusicRuntimeStatusDecodesLegacyAgentPayload() throws {
-        let data = Data("""
-        {"component":"docker","isReady":true,"resolvedPath":"/tmp/docker","detail":"/tmp/docker"}
-        """.utf8)
-        let decoded = try JSONDecoder().decode(AppleMusicRuntimeComponentStatus.self, from: data)
-
-        XCTAssertEqual(decoded.component, .docker)
-        XCTAssertNil(decoded.installedVersion)
-        XCTAssertNil(decoded.targetVersion)
-        XCTAssertNil(decoded.updateState)
     }
 
     func testDownloaderConfigRenderingUsesGroupedPaths() throws {
@@ -2597,36 +2134,6 @@ final class GetOudioCoreTests: XCTestCase {
         }
         XCTAssertFalse(rendered.contains("__GET_OUDIO_OUTPUT_DIRECTORY__"))
         XCTAssertThrowsError(try service.renderDownloaderConfig(template: "paths: {}", outputDirectory: root))
-    }
-
-    func testAppleMusicRuntimeStatusRejectsDirectoryNamedDocker() throws {
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let manager = AppleMusicRuntimeManager(
-            rootURL: root,
-            settingsStore: SettingsStore(defaults: defaults),
-            resourceRoot: nil
-        )
-        try FileManager.default.createDirectory(
-            at: manager.dockerURL.appendingPathComponent("_CodeSignature", isDirectory: true),
-            withIntermediateDirectories: true
-        )
-        try "placeholder".write(
-            to: manager.dockerURL.appendingPathComponent("_CodeSignature/CodeResources"),
-            atomically: true,
-            encoding: .utf8
-        )
-
-        let dockerStatus = manager.componentStatuses().first { $0.component == .docker }
-
-        XCTAssertEqual(dockerStatus?.isReady, false)
-        XCTAssertNil(dockerStatus?.resolvedPath)
-        XCTAssertTrue(dockerStatus?.detail.contains("是目录，不是可执行文件") == true)
     }
 
     func testAppleMusicDownloadServiceRejectsJobsWhenDisabled() async {

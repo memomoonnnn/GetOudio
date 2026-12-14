@@ -1,5 +1,7 @@
 # wrapper-lite 与上游 downloader 迁移评估
 
+> 历史调研。当前实现使用独立的 wrapper-lite QEMU 运行包和内嵌 Downloader，维护与验证请参阅[运行时指南](../agent-guides/apple-music-runtime-components.md)和[构建指南](../agent-guides/apple-music-downloader-build.md)。
+
 首次调查：2026-09-16；复查日期：2026-09-27。本文将先前的 [`wrapper-lite` 调查报告](../../../apple-music-downloader-get-oudio/docs/research/wrapper-lite-updates.md) 作为线索，结论均重新对照已刷新的官方 Git 提交、源码、GitHub Actions 制品元数据以及 Get Oudio 当前源码。
 
 ## 结论

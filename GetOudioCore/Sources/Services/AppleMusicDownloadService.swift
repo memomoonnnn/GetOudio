@@ -173,7 +173,6 @@ public final class AppleMusicDownloadService {
                         executablePath: executableURL.path,
                         arguments: arguments,
                         currentDirectoryURL: workingDirectory,
-                        environment: runtimeManager.runtimeEnvironment(),
                         outputHandler: { stream, chunk in
                             guard stream == .standardOutput else { return }
                             for event in eventTracker.observe(chunk) {

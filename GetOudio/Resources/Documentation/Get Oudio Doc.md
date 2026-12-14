@@ -74,19 +74,13 @@
 
 # Apple Music 下载
 
-Apple Music下载是可选功能，需要先按下方流程完成依赖安装与初始化。补充说明：
+Apple Music 下载是可选功能。首次使用时，在「依赖安装」中点「启用」，等待 Get Oudio 下载并校验 wrapper-lite QEMU 运行包。下载器已内置，无需另装虚拟机软件。
 
-- 完成依赖安装和初始化后，「Get Oudio」将不可避免地在你的电脑上占用超过1GB的空间，这是因为「Get Oudio」需要为Wrapper搭一个虚拟机，目前采用的Colima+Docker CLI已经是体积最小的方案了。
+安装完成后，在「初始化」中登录订阅 Apple Music 的账号，收到验证码提示时再提交验证码。首次从旧版切换到 QEMU 时需要重新初始化。
 
-- 访达中可能会显示超过6GB，这是虚拟机的逻辑大小，并不是实际占用的空间，大可放心。
+「检查并更新」会保留 QEMU 的登录数据。「卸载」会删除运行包和登录数据，已保存到输出目录的音乐会保留。
 
-- 源项目也包含不依赖Wrapper的路径，即以浏览器身份爬取数据，空间占用仅有本体的几MB，但这种方案只能获得128kbps的AAC文件，我相信应该没有人需要它，所以也懒得做进来了...
-
-- 依赖项从官方地址安装，期间需要开启科学上网的TUN（虚拟网卡）模式。各依赖项不支持寻找本地已有的复用，因为倘若你电脑上已经有Docker，那么我只能假定你有足够的动手能力，于是更加建议你获取源项目并搭建Shortcuts的自动化流程，这比该软件更稳定也更易于维护，与Mac的集成也更加舒适，可以[在这里参考我搭建的流程](https://www.icloud.com/shortcuts/f8ec294188db497fa9e6a2cf023a1d44)。
-
-- 能下载的曲目全依赖于你账号订阅的权限，不包含iTunes。
-
-依靠[Apple-Music-Downloader](https://github.com/zhaarey/apple-music-downloader)，现在可以在Apple Music中分享任意歌曲、播放列表或专辑到「Get Oudio」以下载到目标文件夹，支持ALAC、AAC（256kbps）与Atoms。
+依靠[Apple-Music-Downloader](https://github.com/zhaarey/apple-music-downloader)，现在可以在Apple Music中分享任意歌曲、播放列表或专辑到「Get Oudio」以下载到目标文件夹，支持ALAC、AAC（256kbps）与 Dolby Atmos。
 
 ![500](attachments/Get%20Oudio%20Doc/file-20260704055235156.webp)
 

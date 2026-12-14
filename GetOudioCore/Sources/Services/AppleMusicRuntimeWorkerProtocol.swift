@@ -52,7 +52,6 @@ public struct AppleMusicRuntimeWorkerRequest: Codable, Sendable {
     public var id: UUID
     public var command: AppleMusicRuntimeWorkerCommand
     public var resourceRootPath: String?
-    public var gpacPackageURLOverride: String?
     public var downloadRequest: AppleMusicRuntimeAgentDownloadRequest?
     public var initializeRequest: AppleMusicRuntimeAgentInitializeRequest?
     public var verificationRequest: AppleMusicRuntimeAgentVerificationRequest?
@@ -62,7 +61,6 @@ public struct AppleMusicRuntimeWorkerRequest: Codable, Sendable {
         id: UUID,
         command: AppleMusicRuntimeWorkerCommand,
         resourceRootPath: String?,
-        gpacPackageURLOverride: String? = nil,
         downloadRequest: AppleMusicRuntimeAgentDownloadRequest? = nil,
         initializeRequest: AppleMusicRuntimeAgentInitializeRequest? = nil,
         verificationRequest: AppleMusicRuntimeAgentVerificationRequest? = nil,
@@ -71,7 +69,6 @@ public struct AppleMusicRuntimeWorkerRequest: Codable, Sendable {
         self.id = id
         self.command = command
         self.resourceRootPath = resourceRootPath
-        self.gpacPackageURLOverride = gpacPackageURLOverride
         self.downloadRequest = downloadRequest
         self.initializeRequest = initializeRequest
         self.verificationRequest = verificationRequest

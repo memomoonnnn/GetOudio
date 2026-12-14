@@ -89,8 +89,6 @@ final class AppleMusicQEMUProcess {
         return Self.login.status
     }
 
-    func stopLoginAttempt() { Self.login.stop() }
-
     func clearAuthenticationState() throws {
         if fileManager.fileExists(atPath: markerURL.path) { try fileManager.removeItem(at: markerURL) }
     }
@@ -199,6 +197,10 @@ final class AppleMusicQEMUProcess {
 
     private static func systemProxyURL() -> URL? {
         guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return nil }
+        return proxyURL(from: settings)
+    }
+
+    static func proxyURL(from settings: [String: Any]) -> URL? {
         for (enabled, hostKey, portKey) in [
             (kCFNetworkProxiesHTTPSEnable, kCFNetworkProxiesHTTPSProxy, kCFNetworkProxiesHTTPSPort),
             (kCFNetworkProxiesHTTPEnable, kCFNetworkProxiesHTTPProxy, kCFNetworkProxiesHTTPPort)

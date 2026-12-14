@@ -1,5 +1,7 @@
 # GPAC / MP4Box 最小 macOS Runtime 研究
 
+> 历史调研。当前实现使用独立的 wrapper-lite QEMU 运行包和内嵌 Downloader，维护与验证请参阅[运行时指南](../agent-guides/apple-music-runtime-components.md)和[构建指南](../agent-guides/apple-music-downloader-build.md)。
+
 ## 结论
 
 项目只调用 MP4Box，但不能把现有动态包直接裁成一个 `MP4Box` 文件。`-itags` 是 ISO BMFF 文件编辑能力；`-add ... -new` 在当前 GPAC 架构中通过 filter session 完成导入和 ISOBMFF mux。动态构建仍需 `libgpac`、其递归 dylib 闭包，以及该构建实际加载的模块或资源。

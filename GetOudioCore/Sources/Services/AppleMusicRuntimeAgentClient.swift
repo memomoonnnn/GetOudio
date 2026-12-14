@@ -308,7 +308,6 @@ public final class AppleMusicRuntimeWorkerClient: AppleMusicRuntimeServing {
             id: requestID,
             command: command,
             resourceRootPath: resourceRoot?.path,
-            gpacPackageURLOverride: ProcessInfo.processInfo.environment[AppleMusicRuntimeManager.gpacPackageEnvironmentKey],
             downloadRequest: downloadRequest,
             initializeRequest: initializeRequest,
             verificationRequest: verificationRequest,

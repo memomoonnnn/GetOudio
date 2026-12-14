@@ -51,7 +51,6 @@ enum GetOudioAMRuntimeWorker {
             let manager = AppleMusicRuntimeManager(
                 container: store,
                 resourceRoot: resourceRoot,
-                gpacPackageURLOverride: request.gpacPackageURLOverride,
                 progressHandler: { state.publish(progress: $0) }
             )
             switch request.command {
@@ -64,10 +63,6 @@ enum GetOudioAMRuntimeWorker {
                 )
             case .install:
                 _ = try await manager.installManagedRuntime()
-                if manager.backend == .legacyDocker {
-                    try await wrapperRuntime(manager: manager)
-                        .finalizeManagedImageUpdate(resetAuthentication: true)
-                }
                 loginState.publish(await wrapperRuntime(manager: manager).loginStatus())
                 return AppleMusicRuntimeAgentResponseEnvelope(
                     id: request.id,
