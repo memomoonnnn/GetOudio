@@ -334,7 +334,8 @@ public final class AppleMusicRuntimeWorkerClient: AppleMusicRuntimeServing {
         let settings = SettingsStore(container: container)
         return AppleMusicRuntimeExecutionSettings(
             outputDirectoryURL: settings.appleMusicOutputURL,
-            defaultFormat: settings.appleMusicDownloadFormat
+            defaultFormat: settings.appleMusicDownloadFormat,
+            useSystemProxy: settings.appleMusicUseSystemProxy
         )
     }
 

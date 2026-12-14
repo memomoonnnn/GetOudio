@@ -69,11 +69,11 @@ public final class AppleMusicRuntimeManager {
         }
     }
 
-    public static let qemuVersion = "lite-qemu-66eb88e"
+    public static let qemuVersion = "lite-qemu-3c05cb7"
     public static let qemuArtifactURL = URL(
-        string: "https://github.com/memomoonnnn/wrapper/releases/download/lite-qemu-66eb88e/wrapper-lite-qemu-macos-aarch64.zip"
+        string: "https://github.com/memomoonnnn/wrapper/releases/download/\(qemuVersion)/wrapper-lite-qemu-macos-aarch64.zip"
     )!
-    public static let qemuArtifactSHA256 = "06d184c0da8d8aa325ccf8b7a021f9baff8ba1fb203bbe4db537b9e9f6ae87b8"
+    public static let qemuArtifactSHA256 = "a1f7f0b85454417a621a3e94b58ed95bb019f3a8a7e12eb68a6ac64133a125d5"
     static let downloadAttemptCount = 9
 
     private let fileManager: FileManager
@@ -180,11 +180,32 @@ public final class AppleMusicRuntimeManager {
     }
 
     private var qemuUpdateState: ManagedRuntimeComponentUpdateState {
-        let installed = isRegularExecutable(qemuURL)
-            && fileManager.fileExists(atPath: qemuDirectory.appendingPathComponent("vmlinuz-lite-qemu").path)
-            && fileManager.fileExists(atPath: qemuDirectory.appendingPathComponent("lite-initramfs.cpio.gz").path)
-            && fileManager.fileExists(atPath: qemuDataImageURL.path)
+        var directory = qemuDirectory
+        if let version = receiptStore.receipt(for: .wrapperQEMU)?.version,
+           version != Self.qemuVersion,
+           version.range(of: #"^lite-qemu-[0-9a-f]{7,40}$"#, options: .regularExpression) != nil {
+            directory = rootURL.appendingPathComponent(version).appendingPathComponent("qemu")
+        }
+        let installed = validProgram(at: directory) && validDisk(at: qemuDataImageURL)
         return managedComponentUpdateState(.wrapperQEMU, isInstalled: installed)
+    }
+
+    private func validProgram(at directory: URL) -> Bool {
+        let executable = directory.appendingPathComponent("bin/qemu-system-x86_64")
+        return fileManager.isExecutableFile(atPath: executable.path)
+            && regularFileSize(executable) > 0
+            && regularFileSize(directory.appendingPathComponent("vmlinuz-lite-qemu")) > 0
+            && regularFileSize(directory.appendingPathComponent("lite-initramfs.cpio.gz")) > 0
+    }
+
+    private func validDisk(at url: URL) -> Bool {
+        regularFileSize(url) >= 64 * 1024 * 1024
+    }
+
+    private func regularFileSize(_ url: URL) -> Int {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true else { return 0 }
+        return values.fileSize ?? 0
     }
 
     public func localComponentStatuses() -> [AppleMusicRuntimeComponentStatus] {
@@ -230,7 +251,7 @@ public final class AppleMusicRuntimeManager {
         }
     }
 
-    public func installManagedRuntime() async throws -> AppleMusicRuntimeInstallResult {
+    public func installManagedRuntime(useSystemProxy: Bool = false) async throws -> AppleMusicRuntimeInstallResult {
         let previousEnabled = isEnabled
         writeProgress("正在准备 wrapper-lite QEMU...", completed: 0, total: 1, isActive: true)
         do {
@@ -248,7 +269,7 @@ public final class AppleMusicRuntimeManager {
             let archive = try await download(qemuArtifactURL, named: "\(Self.qemuVersion).zip")
             let actualHash = try ManagedRuntimeArtifactVerifier.sha256(of: archive)
             guard actualHash.caseInsensitiveCompare(qemuArtifactSHA256) == .orderedSame else {
-                try? fileManager.removeItem(at: archive)
+                if !qemuArtifactURL.isFileURL { try? fileManager.removeItem(at: archive) }
                 throw InstallError.invalidPackage("wrapper-lite QEMU 下载包校验失败。")
             }
 
@@ -263,51 +284,62 @@ public final class AppleMusicRuntimeManager {
                 throw InstallError.invalidPackage("无法解包 wrapper-lite QEMU。")
             }
             let sourceQEMU = staging.appendingPathComponent("qemu", isDirectory: true)
-            let required = [
-                sourceQEMU.appendingPathComponent("bin/qemu-system-x86_64"),
-                sourceQEMU.appendingPathComponent("vmlinuz-lite-qemu"),
-                sourceQEMU.appendingPathComponent("lite-initramfs.cpio.gz"),
-                sourceQEMU.appendingPathComponent("data.img")
-            ]
-            guard required.allSatisfy({ fileManager.fileExists(atPath: $0.path) }),
-                  fileManager.isExecutableFile(atPath: required[0].path),
-                  (try required[3].resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) >= 64 * 1024 * 1024
-            else {
+            let blankDisk = sourceQEMU.appendingPathComponent("data.img")
+            guard validProgram(at: sourceQEMU), validDisk(at: blankDisk) else {
                 throw InstallError.invalidPackage("wrapper-lite QEMU 发布包缺少必要文件。")
             }
 
+            let runtime = AppleMusicQEMUProcess(runtimeManager: self)
             // The account disk is mutable and deliberately lives outside the versioned package.
             if !fileManager.fileExists(atPath: qemuDataImageURL.path) {
                 let temporaryDisk = wrapperDataDirectory.appendingPathComponent(".data-\(UUID().uuidString).img")
                 defer { try? fileManager.removeItem(at: temporaryDisk) }
-                try fileManager.copyItem(at: required[3], to: temporaryDisk)
+                try fileManager.copyItem(at: blankDisk, to: temporaryDisk)
+                try runtime.clearAuthenticationState()
                 try fileManager.moveItem(at: temporaryDisk, to: qemuDataImageURL)
             }
-            guard (try qemuDataImageURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) >= 64 * 1024 * 1024 else {
+            guard validDisk(at: qemuDataImageURL) else {
                 throw InstallError.invalidPackage("现有 Apple Music 数据镜像不完整，已保留原文件。")
             }
+            // An older release can still own the disk and port even when the target directory is new.
+            try Task.checkCancellation()
+            let resumeServer = try runtime.prepareForUpdate()
             let previousPackage = rootURL.appendingPathComponent(".qemu-previous-\(UUID().uuidString)", isDirectory: true)
             if fileManager.fileExists(atPath: qemuPackageDirectory.path) {
-                try AppleMusicQEMUProcess(runtimeManager: self).stop()
                 try fileManager.moveItem(at: qemuPackageDirectory, to: previousPackage)
             }
             do {
                 try fileManager.moveItem(at: staging, to: qemuPackageDirectory)
+                do {
+                    try receiptStore.save(ManagedRuntimeComponentReceipt(
+                        component: .wrapperQEMU,
+                        version: Self.qemuVersion,
+                        artifactSHA256: actualHash
+                    ))
+                } catch {
+                    try fileManager.moveItem(at: qemuPackageDirectory, to: staging)
+                    throw error
+                }
             } catch {
                 if fileManager.fileExists(atPath: previousPackage.path) {
-                    try? fileManager.moveItem(at: previousPackage, to: qemuPackageDirectory)
+                    try fileManager.moveItem(at: previousPackage, to: qemuPackageDirectory)
                 }
                 throw error
             }
-            try receiptStore.save(ManagedRuntimeComponentReceipt(
-                component: .wrapperQEMU,
-                version: Self.qemuVersion,
-                artifactSHA256: actualHash
-            ))
             if fileManager.fileExists(atPath: previousPackage.path) {
                 try? fileManager.removeItem(at: previousPackage)
             }
             isEnabled = true
+            // Only restore a service that was already running. Fresh installs and
+            // status queries must not boot a guest.
+            if resumeServer {
+                writeProgress("正在恢复 wrapper-lite QEMU 服务...", completed: 0, total: 1, isActive: true)
+                do {
+                    try await runtime.ensureServerRunning(useSystemProxy: useSystemProxy)
+                } catch {
+                    DiagnosticLog.append("[Install] QEMU 已更新，服务将在下次下载时重试启动。")
+                }
+            }
             writeProgress("wrapper-lite QEMU 安装完成", completed: 1, total: 1, isActive: false)
             return AppleMusicRuntimeInstallResult(
                 installedComponents: [.wrapperQEMU],
@@ -463,14 +495,5 @@ public final class AppleMusicRuntimeManager {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count > limit else { return trimmed }
         return String(trimmed.prefix(limit)) + "...<truncated>"
-    }
-
-    private func isRegularExecutable(_ url: URL) -> Bool {
-        guard fileManager.isExecutableFile(atPath: url.path),
-              let values = try? url.resourceValues(forKeys: [.isRegularFileKey])
-        else {
-            return false
-        }
-        return values.isRegularFile == true
     }
 }

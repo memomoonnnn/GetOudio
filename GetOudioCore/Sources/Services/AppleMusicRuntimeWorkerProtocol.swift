@@ -38,9 +38,13 @@ public struct AppleMusicRuntimeExecutionSettings: Codable, Equatable, Sendable {
     public var outputDirectoryPath: String
     public var defaultFormat: AppleMusicDownloadFormat
 
-    public init(outputDirectoryURL: URL, defaultFormat: AppleMusicDownloadFormat) {
+    // Missing on requests from older Agents. Proxy use stays opt-in.
+    public var useSystemProxy: Bool?
+
+    public init(outputDirectoryURL: URL, defaultFormat: AppleMusicDownloadFormat, useSystemProxy: Bool? = nil) {
         outputDirectoryPath = outputDirectoryURL.path
         self.defaultFormat = defaultFormat
+        self.useSystemProxy = useSystemProxy
     }
 
     public var outputDirectoryURL: URL {

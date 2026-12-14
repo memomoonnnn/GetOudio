@@ -27,9 +27,9 @@ final class AppleMusicQEMUProcess {
 
     func initialize(username: String, password: String, verificationCode: String?, useSystemProxy: Bool) async throws -> ProcessResult {
         try runtimeManager.ensureEnabledAndInstalled()
-        guard !username.isEmpty, !password.isEmpty,
-              !username.contains("\n"), !username.contains("\r"),
-              !password.contains("\n"), !password.contains("\r") else {
+        guard (1...512).contains(username.utf8.count), (1...4096).contains(password.utf8.count),
+              username.rangeOfCharacter(from: .controlCharacters) == nil,
+              password.rangeOfCharacter(from: .controlCharacters) == nil else {
             throw ProcessRunnerError.processFailed("账号或密码格式无效。")
         }
         guard verificationCode?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false else {
@@ -51,8 +51,12 @@ final class AppleMusicQEMUProcess {
         process.standardInput = input
         process.standardOutput = output
         process.standardError = output
-        try process.run()
-        Self.login.attach(process: process, input: input.fileHandleForWriting, output: output.fileHandleForReading, markerURL: markerURL)
+        try Self.login.start(
+            process: process,
+            input: input.fileHandleForWriting,
+            output: output.fileHandleForReading,
+            markerURL: markerURL
+        )
         do {
             var ready = false
             for _ in 0..<450 {
@@ -72,24 +76,28 @@ final class AppleMusicQEMUProcess {
     }
 
     func writeVerificationCode(_ code: String) throws {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("\n"), !trimmed.contains("\r") else {
+        let trimmed = code.trimmingCharacters(in: .whitespaces)
+        guard trimmed.utf8.count == 6, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) else {
             throw ProcessRunnerError.processFailed("验证码无效。")
         }
         try Self.login.writeCode(trimmed)
     }
 
     func loginStatus() -> AppleMusicWrapperLoginStatus {
+        let status = Self.login.status
         if fileManager.fileExists(atPath: markerURL.path) {
             return .init(phase: .authenticated, message: "初始化已完成")
         }
         guard runtimeManager.isEnabled else {
             return .init(phase: .notInitialized, message: "Apple Music 下载功能尚未启用")
         }
-        return Self.login.status
+        return status
     }
 
     func clearAuthenticationState() throws {
+        guard !Self.login.isRunning else {
+            throw ProcessRunnerError.processFailed("Apple Music 登录正在进行。")
+        }
         if fileManager.fileExists(atPath: markerURL.path) { try fileManager.removeItem(at: markerURL) }
     }
 
@@ -98,15 +106,12 @@ final class AppleMusicQEMUProcess {
         guard loginStatus().isAuthenticated else {
             throw ProcessRunnerError.processFailed("Apple Music 尚未完成初始化。")
         }
-        if let identity = recordedIdentity(), ProcessIdentity.running(identity.pid) == identity,
-           await serverIsReady() {
-            return
-        }
+        let proxy = useSystemProxy ? Self.systemProxyURL() : nil
+        if let identity = recordedIdentity(),
+           (try? String(contentsOf: argsURL, encoding: .utf8)) == guestArguments(login: false, proxy: proxy),
+           await serverIsReady(identity) { return }
         try stopServer()
-        if await serverIsReady() {
-            throw ProcessRunnerError.processFailed("12340 端口已被其他进程占用。")
-        }
-        try writeGuestArguments(login: false, proxy: useSystemProxy ? Self.systemProxyURL() : nil)
+        try writeGuestArguments(login: false, proxy: proxy)
         let process = configuredProcess()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -116,14 +121,29 @@ final class AppleMusicQEMUProcess {
             if process.isRunning { Darwin.kill(process.processIdentifier, SIGTERM) }
             throw ProcessRunnerError.processFailed("无法确认 wrapper-lite QEMU 子进程身份。")
         }
-        try JSONEncoder().encode(identity).write(to: identityURL, options: .atomic)
-        for _ in 0..<35 {
-            if await serverIsReady() { return }
-            if !process.isRunning { break }
-            try await Task.sleep(nanoseconds: 1_000_000_000)
+        do {
+            try JSONEncoder().encode(identity).write(to: identityURL, options: .atomic)
+            for _ in 0..<35 {
+                try Task.checkCancellation()
+                if !process.isRunning { break }
+                if await serverIsReady(identity) { return }
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            throw ProcessRunnerError.processFailed("wrapper-lite QEMU 未提供已登录服务，请检查 12340 端口及登录状态。")
+        } catch {
+            try identity.terminateIfStillRunning()
+            if recordedIdentity() == identity { try fileManager.removeItem(at: identityURL) }
+            throw error
         }
+    }
+
+    func prepareForUpdate() throws -> Bool {
+        guard !Self.login.isRunning else {
+            throw ProcessRunnerError.processFailed("Apple Music 登录正在进行，请稍后再更新。")
+        }
+        let wasRunning = recordedIdentity().map { Self.ownsListener($0) } == true
         try stopServer()
-        throw ProcessRunnerError.processFailed("wrapper-lite QEMU 启动后未在 12340 提供已登录服务。")
+        return wasRunning && loginStatus().isAuthenticated
     }
 
     func stop() throws {
@@ -141,14 +161,42 @@ final class AppleMusicQEMUProcess {
         return try? JSONDecoder().decode(ProcessIdentity.self, from: data)
     }
 
-    private func serverIsReady() async -> Bool {
+    // A different service can return the same JSON. Verify the listening socket
+    // belongs to the recorded process before probing and again after the await.
+    static func ownsListener(_ identity: ProcessIdentity, port: UInt16 = 12340) -> Bool {
+        guard identity.userID == getuid(), ProcessIdentity.running(identity.pid) == identity else { return false }
+        let bytes = proc_pidinfo(identity.pid, PROC_PIDLISTFDS, 0, nil, 0)
+        guard bytes > 0 else { return false }
+        let stride = MemoryLayout<proc_fdinfo>.stride
+        var descriptors = [proc_fdinfo](repeating: proc_fdinfo(), count: Int(bytes) / stride + 8)
+        let count = descriptors.withUnsafeMutableBytes {
+            proc_pidinfo(identity.pid, PROC_PIDLISTFDS, 0, $0.baseAddress, Int32($0.count))
+        }
+        guard count > 0 else { return false }
+        for fd in descriptors.prefix(Int(count) / stride) where fd.proc_fdtype == PROX_FDTYPE_SOCKET {
+            var info = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(identity.pid, fd.proc_fd, PROC_PIDFDSOCKETINFO, &info, size) == size,
+                  info.psi.soi_kind == SOCKINFO_TCP, info.psi.soi_family == AF_INET else { continue }
+            let tcp = info.psi.soi_proto.pri_tcp
+            if tcp.tcpsi_state == TCPS_LISTEN,
+               tcp.tcpsi_ini.insi_lport == Int32(port.bigEndian),
+               tcp.tcpsi_ini.insi_laddr.ina_46.i46a_addr4.s_addr == INADDR_LOOPBACK.bigEndian {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func serverIsReady(_ identity: ProcessIdentity) async -> Bool {
+        guard Self.ownsListener(identity) else { return false }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:12340/status")!)
         request.timeoutInterval = 3
         request.cachePolicy = .reloadIgnoringLocalCacheData
         guard let (data, response) = try? await Self.statusSession.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200
         else { return false }
-        return Self.statusIsReady(data)
+        return Self.statusIsReady(data) && Self.ownsListener(identity)
     }
 
     static func statusIsReady(_ data: Data) -> Bool {
@@ -162,11 +210,15 @@ final class AppleMusicQEMUProcess {
         struct Regions: Decodable { let regions: [String] }
     }
 
-    private func writeGuestArguments(login: Bool, proxy: URL?) throws {
+    private func guestArguments(login: Bool, proxy: URL?) -> String {
         var arguments = login ? ["--login-stdin"] : []
         if let proxy { arguments += ["--proxy", proxy.absoluteString] }
         arguments += ["--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"]
-        try (arguments.joined(separator: "\n") + "\n").write(to: argsURL, atomically: true, encoding: .utf8)
+        return arguments.joined(separator: "\n") + "\n"
+    }
+
+    private func writeGuestArguments(login: Bool, proxy: URL?) throws {
+        try guestArguments(login: login, proxy: proxy).write(to: argsURL, atomically: true, encoding: .utf8)
     }
 
     private func configuredProcess() -> Process {
@@ -207,9 +259,21 @@ final class AppleMusicQEMUProcess {
         ] {
             guard (settings[enabled as String] as? NSNumber)?.boolValue == true,
                   var host = settings[hostKey as String] as? String,
-                  let port = settings[portKey as String] as? NSNumber
+                  let port = settings[portKey as String] as? NSNumber,
+                  (1...65535).contains(port.intValue), !host.isEmpty
             else { continue }
-            if ["localhost", "127.0.0.1", "::1"].contains(host) { host = "10.0.2.2" }
+            if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+            var ipv6 = in6_addr()
+            if ["localhost", "127.0.0.1", "::1"].contains(host.lowercased()) {
+                host = "10.0.2.2"
+            } else if host.contains(":") {
+                guard !host.utf8.contains(0), inet_pton(AF_INET6, host, &ipv6) == 1 else { continue }
+                host = "[\(host)]"
+            } else {
+                guard !host.isEmpty, host.allSatisfy({
+                    $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".")
+                }) else { continue }
+            }
             return URL(string: "http://\(host):\(port.intValue)")
         }
         return nil
@@ -221,17 +285,14 @@ private final class QEMULoginSession {
     private var process: Process?
     private var input: FileHandle?
     private var phase: AppleMusicWrapperLoginPhase = .notInitialized
-    private var tail = ""
-    private var hasSubmittedCode = false
     private var readyForCredentials = false
-    private var generation = 0
 
-    var isRunning: Bool { lock.withLock { process?.isRunning == true } }
+    var isRunning: Bool { lock.withLock { process != nil } }
     var isReadyForCredentials: Bool { lock.withLock { readyForCredentials } }
 
     var status: AppleMusicWrapperLoginStatus {
         lock.withLock {
-            if process?.isRunning == true {
+            if process != nil {
                 switch phase {
                 case .waitingForVerificationCode: return .init(phase: phase, message: "已发送验证码，请输入后提交")
                 case .verificationCodeSubmitted: return .init(phase: phase, message: "验证码已提交，正在验证")
@@ -240,36 +301,74 @@ private final class QEMULoginSession {
                 }
             }
             if phase == .notInitialized { return .init(phase: phase, message: "尚未初始化") }
-            if phase == .authenticated { return .init(phase: phase, message: "初始化已完成") }
             return .init(phase: .failed, message: "登录失败，可以重新初始化")
         }
     }
 
-    func attach(process: Process, input: FileHandle, output: FileHandle, markerURL: URL) {
+    func start(process: Process, input: FileHandle, output: FileHandle, markerURL: URL) throws {
+        let exit = DispatchGroup()
+        exit.enter()
+        process.terminationHandler = { _ in exit.leave() }
+        try process.run()
         lock.withLock {
             self.process = process
             self.input = input
             self.phase = .starting
-            self.tail = ""
-            self.hasSubmittedCode = false
             self.readyForCredentials = false
-            self.generation += 1
         }
-        let currentGeneration = lock.withLock { generation }
-        output.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty else { handle.readabilityHandler = nil; return }
-            self?.observe(String(decoding: data, as: UTF8.self), markerURL: markerURL, generation: currentGeneration)
+        // Drain the serial stream before deciding the outcome. Login success is
+        // printed before the guest syncs and releases the mutable disk.
+        DispatchQueue.global(qos: .utility).async {
+            var tail = ""
+            var completed = false
+            while true {
+                let data = output.availableData
+                if data.isEmpty { break }
+                let visible = tail + String(decoding: data, as: UTF8.self)
+                tail = String(visible.suffix(128))
+                if visible.contains("login complete, exiting") { completed = true }
+                self.lock.withLock {
+                    guard self.process === process else { return }
+                    if visible.contains("waiting for username and password on stdin") {
+                        self.readyForCredentials = true
+                    }
+                    if self.phase == .starting, visible.contains("waiting for 2FA code on stdin") {
+                        self.phase = .waitingForVerificationCode
+                    }
+                }
+            }
+            exit.notify(queue: .global(qos: .utility)) { [completed] in
+                self.finish(process, completed: completed, markerURL: markerURL)
+            }
+        }
+    }
+
+    private func finish(_ child: Process, completed: Bool, markerURL: URL) {
+        lock.withLock {
+            guard process === child else { return }
+            process = nil
+            input = nil
+            readyForCredentials = false
+            guard completed, child.terminationReason == .exit, child.terminationStatus == 0 else {
+                phase = .failed
+                return
+            }
+            do {
+                try Data().write(to: markerURL, options: .atomic)
+                // Only the marker persists authentication across Worker restarts.
+                phase = .notInitialized
+            } catch {
+                phase = .failed
+            }
         }
     }
 
     func writeCode(_ code: String) throws {
         let handle = try lock.withLock { () throws -> FileHandle in
             guard process?.isRunning == true, phase == .waitingForVerificationCode,
-                  !hasSubmittedCode, let input else {
+                  let input else {
                 throw ProcessRunnerError.processFailed("当前登录流程尚未等待验证码。")
             }
-            hasSubmittedCode = true
             phase = .verificationCodeSubmitted
             return input
         }
@@ -277,7 +376,7 @@ private final class QEMULoginSession {
             try handle.write(contentsOf: Data("\(code)\n".utf8))
         } catch {
             lock.withLock {
-                hasSubmittedCode = false
+                guard input === handle else { return }
                 phase = .waitingForVerificationCode
             }
             throw error
@@ -290,37 +389,9 @@ private final class QEMULoginSession {
             process = nil
             input = nil
             phase = .notInitialized
-            tail = ""
             readyForCredentials = false
-            generation += 1
             return active
         }
         if let active, active.isRunning { Darwin.kill(active.processIdentifier, SIGTERM) }
-    }
-
-    private func observe(_ chunk: String, markerURL: URL, generation: Int) {
-        lock.lock()
-        guard self.generation == generation else { lock.unlock(); return }
-        let visible = tail + chunk
-        tail = String(visible.suffix(128))
-        if visible.contains("waiting for username and password on stdin") {
-            readyForCredentials = true
-        }
-        if visible.contains("waiting for 2FA code on stdin") || visible.contains("2FA: true") {
-            phase = hasSubmittedCode ? .verificationCodeSubmitted : .waitingForVerificationCode
-        }
-        if visible.contains("login failed") || visible.contains("auth error:") {
-            phase = .failed
-        }
-        let completed = visible.contains("login complete, exiting")
-        if completed {
-            do {
-                try Data().write(to: markerURL, options: .atomic)
-                phase = .authenticated
-            } catch {
-                phase = .failed
-            }
-        }
-        lock.unlock()
     }
 }

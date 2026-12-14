@@ -1,4 +1,5 @@
 import CFNetwork
+import Darwin
 import UserNotifications
 import XCTest
 @testable import GetOudioCore
@@ -1744,6 +1745,10 @@ final class GetOudioCoreTests: XCTestCase {
             try Data("test".utf8).write(to: url)
         }
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: manager.qemuURL.path)
+        XCTAssertEqual(manager.localComponentStatuses()[0].updateState, .missing)
+        let disk = try FileHandle(forWritingTo: manager.qemuDataImageURL)
+        try disk.truncate(atOffset: 64 * 1024 * 1024)
+        try disk.close()
         let statusesBeforeReceipt = manager.localComponentStatuses()
         XCTAssertEqual(statusesBeforeReceipt.map(\.component), [.wrapperQEMU, .appleMusicDownloader])
         XCTAssertEqual(statusesBeforeReceipt[0].updateState, .legacy)
@@ -1802,6 +1807,66 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: manager.wrapperDataDirectory.path), [marker.lastPathComponent])
     }
 
+    func testQEMULoginWaitsForCleanExitAndAcceptsOnlyPromptedCode() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: nil,
+                                               enabledStateURL: root.appendingPathComponent("enabled"))
+        let wrapper = AppleMusicQEMUProcess(runtimeManager: manager)
+        defer { try? wrapper.stop() }
+        try FileManager.default.createDirectory(at: manager.qemuURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: manager.wrapperDataDirectory, withIntermediateDirectories: true)
+        for name in ["vmlinuz-lite-qemu", "lite-initramfs.cpio.gz"] {
+            try Data("test".utf8).write(to: manager.qemuDirectory.appendingPathComponent(name))
+        }
+        try Data().write(to: manager.qemuDataImageURL)
+        let file = try FileHandle(forWritingTo: manager.qemuDataImageURL)
+        try file.truncate(atOffset: 64 * 1024 * 1024)
+        try file.close()
+        try ManagedRuntimeComponentReceiptStore(rootURL: root).save(
+            .init(component: .wrapperQEMU, version: AppleMusicRuntimeManager.qemuVersion)
+        )
+        manager.isEnabled = true
+
+        func waitFor(_ phase: AppleMusicWrapperLoginPhase) async throws {
+            for _ in 0..<150 {
+                if wrapper.loginStatus().phase == phase { return }
+                try await Task.sleep(nanoseconds: 20_000_000)
+            }
+            XCTFail("Expected \(phase), got \(wrapper.loginStatus().phase)")
+        }
+        for exitCode in [1, 0] {
+            let stub = """
+            #!/bin/sh
+            echo 'waiting for username and password on stdin'
+            read -r account && read -r secret || exit 2
+            printf 'waiting for 2FA '
+            sleep 0.05
+            echo 'code on stdin'
+            read -r code || exit 2
+            echo 'login complete, exiting'
+            sleep 0.1
+            exit \(exitCode)
+            """
+            try Data(stub.utf8).write(to: manager.qemuURL)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: manager.qemuURL.path)
+            _ = try await wrapper.initialize(username: "fixture", password: "fixture", verificationCode: nil, useSystemProxy: false)
+            try await waitFor(.waitingForVerificationCode)
+            XCTAssertThrowsError(try wrapper.prepareForUpdate())
+            for invalid in ["12345", "１２３４５６", "123456\n", "1a3456"] {
+                XCTAssertThrowsError(try wrapper.writeVerificationCode(invalid))
+            }
+            try wrapper.writeVerificationCode("000000")
+            XCTAssertThrowsError(try wrapper.writeVerificationCode("000000"))
+            try await waitFor(exitCode == 0 ? .authenticated : .failed)
+            XCTAssertEqual(FileManager.default.fileExists(
+                atPath: manager.wrapperDataDirectory.appendingPathComponent(".qemu-login-completed").path
+            ), exitCode == 0)
+        }
+        try wrapper.clearAuthenticationState()
+        XCTAssertFalse(wrapper.loginStatus().isAuthenticated)
+    }
+
     func testQEMUInstallPreservesMutableDiskOnSecondInstall() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let fixture = root.appendingPathComponent("fixture", isDirectory: true)
@@ -1846,6 +1911,95 @@ final class GetOudioCoreTests: XCTestCase {
         let second = try await manager.installManagedRuntime()
         XCTAssertTrue(second.installedComponents.isEmpty)
         XCTAssertEqual(try Data(contentsOf: manager.qemuDataImageURL).prefix(4), Data("keep".utf8))
+
+        // Simulate an upgrade where the new version has never existed on disk.
+        let previous = "lite-qemu-123abcd"
+        let oldPackage = manager.rootURL.appendingPathComponent(previous)
+        try FileManager.default.moveItem(at: manager.qemuPackageDirectory, to: oldPackage)
+        let store = ManagedRuntimeComponentReceiptStore(rootURL: manager.rootURL)
+        try store.save(.init(component: .wrapperQEMU, version: previous))
+        XCTAssertEqual(manager.localComponentStatuses()[0].updateState, .updateAvailable)
+        let server = try Process.run(URL(fileURLWithPath: "/bin/sleep"), arguments: ["90"])
+        defer { if server.isRunning { server.terminate() } }
+        let identity = try XCTUnwrap(ProcessIdentity.running(server.processIdentifier))
+        let record = manager.rootURL.appendingPathComponent("qemu-process.json")
+        try JSONEncoder().encode(identity).write(to: record)
+        let upgraded = try await manager.installManagedRuntime()
+        XCTAssertEqual(upgraded.installedComponents, [.wrapperQEMU])
+        XCTAssertNotEqual(ProcessIdentity.running(identity.pid), identity)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
+        XCTAssertTrue(manager.localComponentStatuses()[0].isReady)
+        XCTAssertEqual(try Data(contentsOf: manager.qemuDataImageURL).prefix(4), Data("keep".utf8))
+
+        // A failed receipt write must restore the previous program.
+        let sentinel = manager.qemuPackageDirectory.appendingPathComponent("previous")
+        try Data().write(to: sentinel)
+        try FileManager.default.removeItem(at: store.url)
+        try FileManager.default.createDirectory(at: store.url, withIntermediateDirectories: false)
+        do {
+            _ = try await manager.installManagedRuntime()
+            XCTFail("Expected a receipt write error")
+        } catch {
+            XCTAssertTrue(FileManager.default.fileExists(atPath: sentinel.path))
+            XCTAssertEqual(try Data(contentsOf: manager.qemuDataImageURL).prefix(4), Data("keep".utf8))
+        }
+    }
+
+    func testQEMUFailedChecksumPreservesLocalSource() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = root.appendingPathComponent("local.zip")
+        try Data("fixture".utf8).write(to: archive)
+        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: nil,
+                                               qemuArtifactURL: archive, qemuArtifactSHA256: "incorrect")
+        do {
+            _ = try await manager.installManagedRuntime()
+            XCTFail("Expected a checksum mismatch")
+        } catch AppleMusicRuntimeManager.InstallError.invalidPackage {
+            XCTAssertEqual(try Data(contentsOf: archive), Data("fixture".utf8))
+        }
+    }
+
+    func testQEMUListenerMustBelongToRecordedProcess() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = INADDR_LOOPBACK.bigEndian
+        var size = socklen_t(address.sin_len)
+        try withUnsafeMutablePointer(to: &address) {
+            try $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { pointer in
+                guard Darwin.bind(fd, pointer, size) == 0, listen(fd, 1) == 0, getsockname(fd, pointer, &size) == 0
+                else { throw POSIXError(.EIO) }
+            }
+        }
+        let port = UInt16(bigEndian: address.sin_port)
+        var identity = try XCTUnwrap(ProcessIdentity.running(getpid()))
+        XCTAssertTrue(AppleMusicQEMUProcess.ownsListener(identity, port: port))
+        identity.startSeconds += 1
+        XCTAssertFalse(AppleMusicQEMUProcess.ownsListener(identity, port: port))
+        let other = try Process.run(URL(fileURLWithPath: "/bin/sleep"), arguments: ["30"])
+        defer { other.terminate() }
+        let otherIdentity = try XCTUnwrap(ProcessIdentity.running(other.processIdentifier))
+        XCTAssertFalse(AppleMusicQEMUProcess.ownsListener(otherIdentity, port: port))
+    }
+
+    func testQEMUProxyRejectsCredentialsAndInvalidPorts() {
+        func proxy(_ host: String, _ port: Int = 7897) -> String? {
+            AppleMusicQEMUProcess.proxyURL(from: [
+                kCFNetworkProxiesHTTPEnable as String: 1,
+                kCFNetworkProxiesHTTPProxy as String: host,
+                kCFNetworkProxiesHTTPPort as String: port
+            ])?.absoluteString
+        }
+        XCTAssertNil(proxy("user:pass@example.org"))
+        XCTAssertNil(proxy("example.org\n--login"))
+        XCTAssertNil(proxy("example.org", 0))
+        XCTAssertNil(proxy("example.org", 65536))
+        XCTAssertEqual(proxy("[::1]"), "http://10.0.2.2:7897")
+        XCTAssertEqual(proxy("2001:db8::1"), "http://[2001:db8::1]:7897")
     }
 
     func testAppleMusicWrapperRewritesLoopbackSystemProxyForQEMU() {
@@ -1943,6 +2097,17 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(arguments[arguments.firstIndex(of: "--speed-time")! + 1], "120")
         XCTAssertEqual(arguments[arguments.firstIndex(of: "--output")! + 1], partial.path)
         XCTAssertEqual(AppleMusicRuntimeManager.downloadAttemptCount, 9)
+    }
+
+    func testWrapperProxyPreferenceSurvivesWorkerTransportAndDefaultsOffForOldAgents() throws {
+        let settings = AppleMusicRuntimeExecutionSettings(
+            outputDirectoryURL: URL(fileURLWithPath: "/tmp"), defaultFormat: .aac, useSystemProxy: true
+        )
+        let request = AppleMusicRuntimeWorkerRequest(id: UUID(), command: .download, resourceRootPath: nil, executionSettings: settings)
+        let decoded = try JSONDecoder().decode(AppleMusicRuntimeWorkerRequest.self, from: JSONEncoder().encode(request))
+        XCTAssertEqual(decoded.executionSettings?.useSystemProxy, true)
+        let old = Data(#"{"outputDirectoryPath":"/tmp","defaultFormat":"aac"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(AppleMusicRuntimeExecutionSettings.self, from: old).useSystemProxy)
     }
 
     func testAppleMusicRuntimeWorkerRequestKeepsCredentialsInXPCPayloadOnly() throws {

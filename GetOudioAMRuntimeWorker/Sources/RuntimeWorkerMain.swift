@@ -62,7 +62,7 @@ enum GetOudioAMRuntimeWorker {
                     statusReport: await statusReport(manager: manager)
                 )
             case .install:
-                _ = try await manager.installManagedRuntime()
+                _ = try await manager.installManagedRuntime(useSystemProxy: request.executionSettings?.useSystemProxy == true)
                 loginState.publish(await wrapperRuntime(manager: manager).loginStatus())
                 return AppleMusicRuntimeAgentResponseEnvelope(
                     id: request.id,
@@ -184,7 +184,10 @@ enum GetOudioAMRuntimeWorker {
         AppleMusicDownloadService(
             componentManager: BundledComponentManager(resourceRoot: resourceRoot),
             runtimeManager: manager,
-            wrapperRuntime: wrapperRuntime ?? self.wrapperRuntime(manager: manager),
+            wrapperRuntime: wrapperRuntime ?? self.wrapperRuntime(
+                manager: manager,
+                useSystemProxy: executionSettings?.useSystemProxy
+            ),
             settingsStore: nil,
             agentClient: nil,
             useAgent: false,
