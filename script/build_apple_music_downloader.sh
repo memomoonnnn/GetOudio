@@ -13,7 +13,6 @@ GO_MOD_CACHE="$BUILD_DIR/go-mod-cache"
 DEST_DIR="$ROOT_DIR/GetOudio/Resources/ThirdParty/apple-music-downloader"
 DEST_BINARY="$DEST_DIR/apple-music-downloader"
 OUTPUT_BINARY="$BUILD_DIR/apple-music-downloader"
-OUTPUT_LIBRARY="$BUILD_DIR/libtemari.dylib"
 
 if [[ ! -d "$SOURCE_DIR/.git" ]]; then
     cat >&2 <<EOF
@@ -36,11 +35,18 @@ mkdir -p "$BUILD_DIR" "$GO_BUILD_CACHE" "$GO_MOD_CACHE" "$DEST_DIR"
 source_commit="$(git -C "$SOURCE_DIR" rev-parse --short=12 HEAD)"
 source_branch="$(git -C "$SOURCE_DIR" branch --show-current || true)"
 source_status="$(git -C "$SOURCE_DIR" status --short)"
+source_version="$(cat "$SOURCE_DIR/VERSION")"
+if [[ ! "$source_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "Downloader VERSION 格式无效" >&2
+    exit 1
+fi
+build_version="v${source_version}-getoudio"
 
 echo "=== 构建 Get Oudio Apple Music downloader ==="
 echo "源码目录: $SOURCE_DIR"
 echo "源码版本: ${source_branch:-detached}@${source_commit}"
 if [[ -n "$source_status" ]]; then
+    build_version="$build_version-dirty"
     echo "源码状态: 有未提交改动，将按当前工作树构建"
 fi
 echo "输出文件: $DEST_BINARY"
@@ -54,31 +60,20 @@ echo ""
         GOARCH=arm64 \
         GOCACHE="$GO_BUILD_CACHE" \
         GOMODCACHE="$GO_MOD_CACHE" \
-        go build -trimpath -ldflags="-s -w" -o "$OUTPUT_BINARY" main.go
+        go build -mod=readonly -trimpath \
+            -ldflags="-s -w -X amdl/internal/app.Bundled=true -X amdl/internal/version.Version=$build_version -X amdl/internal/version.Commit=$source_commit" \
+            -o "$OUTPUT_BINARY" .
 )
 
-temari_module_dir="$(cd "$SOURCE_DIR" && env GOMODCACHE="$GO_MOD_CACHE" go list -m -f '{{.Dir}}' github.com/WorldObservationLog/Temari/bindings/go)"
-temari_library="$temari_module_dir/lib/macos-arm64/libtemari.dylib"
-if [[ ! -f "$temari_library" ]]; then
-    echo "Temari macOS arm64 动态库缺失: $temari_library" >&2
-    exit 1
-fi
-cp -f "$temari_library" "$OUTPUT_LIBRARY"
-if [[ "$(/usr/bin/file -b "$OUTPUT_LIBRARY")" != *"Mach-O 64-bit dynamically linked shared library arm64"* ]]; then
-    echo "Temari 动态库不是 macOS arm64: $OUTPUT_LIBRARY" >&2
-    exit 1
-fi
-cp "$OUTPUT_BINARY" "$DEST_BINARY"
+cp -f "$OUTPUT_BINARY" "$DEST_BINARY"
 chmod +x "$DEST_BINARY"
-cp -f "$OUTPUT_LIBRARY" "$DEST_DIR/libtemari.dylib"
 
 echo ""
 echo "=== 构建结果 ==="
 ls -lh "$DEST_BINARY"
 file "$DEST_BINARY"
-file "$DEST_DIR/libtemari.dylib"
+"$DEST_BINARY" --version
 echo ""
 go version -m "$DEST_BINARY" | sed -n '1,40p'
 echo ""
-otool -L "$DEST_BINARY" || true
-otool -L "$DEST_DIR/libtemari.dylib"
+otool -L "$DEST_BINARY"

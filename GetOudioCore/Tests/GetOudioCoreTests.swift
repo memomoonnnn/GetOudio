@@ -2568,7 +2568,7 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertNil(decoded.updateState)
     }
 
-    func testDownloaderConfigRenderingPreservesTemplateDecryptAndKeyServer() throws {
+    func testDownloaderConfigRenderingUsesGroupedPaths() throws {
         let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -2578,24 +2578,25 @@ final class GetOudioCoreTests: XCTestCase {
         let settings = SettingsStore(defaults: defaults)
         let runtime = AppleMusicRuntimeManager(rootURL: root, settingsStore: settings, resourceRoot: nil)
         let service = AppleMusicDownloadService(runtimeManager: runtime, settingsStore: settings, useAgent: false)
-        let rendered = service.renderDownloaderConfig(
+        let rendered = try service.renderDownloaderConfig(
             template: """
-            alac-save-folder: old
-            template-decrypt: true
-            key-server: \"127.0.0.1:40020\"
-            decrypt-m3u8-port: \"127.0.0.1:10020\"
-            get-account-port: \"127.0.0.1:30020\"
-            exit-on-error: false
+            general:
+              lite-server: "http://127.0.0.1:12340"
+              exit-on-error: true
+            paths:
+              alac: __GET_OUDIO_OUTPUT_DIRECTORY__
+              atmos: __GET_OUDIO_OUTPUT_DIRECTORY__
+              aac: __GET_OUDIO_OUTPUT_DIRECTORY__
+              mv: __GET_OUDIO_OUTPUT_DIRECTORY__
             """,
-            outputDirectory: root.appendingPathComponent("output")
+            outputDirectory: root.appendingPathComponent("output \"test\"")
         )
 
-        XCTAssertTrue(rendered.contains("alac-save-folder: \"\(root.path)/output\""))
-        XCTAssertTrue(rendered.contains("template-decrypt: true"))
-        XCTAssertTrue(rendered.contains("key-server: \"127.0.0.1:40020\""))
-        XCTAssertTrue(rendered.contains("decrypt-m3u8-port: \"127.0.0.1:10020\""))
-        XCTAssertTrue(rendered.contains("get-account-port: \"127.0.0.1:30020\""))
-        XCTAssertTrue(rendered.contains("exit-on-error: true"))
+        for key in ["alac", "atmos", "aac", "mv"] {
+            XCTAssertTrue(rendered.contains("  \(key): \"\(root.path)/output \\\"test\\\"\""))
+        }
+        XCTAssertFalse(rendered.contains("__GET_OUDIO_OUTPUT_DIRECTORY__"))
+        XCTAssertThrowsError(try service.renderDownloaderConfig(template: "paths: {}", outputDirectory: root))
     }
 
     func testAppleMusicRuntimeStatusRejectsDirectoryNamedDocker() throws {

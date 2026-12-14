@@ -341,7 +341,7 @@ public final class AppleMusicDownloadService {
 
         let templateURL = executableURL.deletingLastPathComponent().appendingPathComponent("config.yaml.template")
         let template = try String(contentsOf: templateURL, encoding: .utf8)
-        let config = renderDownloaderConfig(template: template, outputDirectory: outputDirectory)
+        let config = try renderDownloaderConfig(template: template, outputDirectory: outputDirectory)
         try config.write(
             to: workingDirectory.appendingPathComponent("config.yaml"),
             atomically: true,
@@ -351,24 +351,12 @@ public final class AppleMusicDownloadService {
         return workingDirectory
     }
 
-    func renderDownloaderConfig(template: String, outputDirectory: URL) -> String {
-        let outputPath = yamlQuoted(outputDirectory.path)
-        let replacements = [
-            "alac-save-folder": outputPath,
-            "atmos-save-folder": outputPath,
-            "aac-save-folder": outputPath,
-            "mv-save-folder": outputPath,
-            "exit-on-error": "true"
-        ]
-
-        let lines = template.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        return lines.map { line in
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard let key = replacements.keys.first(where: { trimmed.hasPrefix("\($0):") }) else {
-                return line
-            }
-            return "\(key): \(replacements[key]!)"
-        }.joined(separator: "\n")
+    func renderDownloaderConfig(template: String, outputDirectory: URL) throws -> String {
+        let placeholder = "__GET_OUDIO_OUTPUT_DIRECTORY__"
+        guard template.components(separatedBy: placeholder).count == 5 else {
+            throw ProcessRunnerError.processFailed("Apple Music 下载配置模板缺少输出目录字段。")
+        }
+        return template.replacingOccurrences(of: placeholder, with: yamlQuoted(outputDirectory.path))
     }
 
     private func yamlQuoted(_ value: String) -> String {

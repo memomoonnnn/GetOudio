@@ -178,8 +178,8 @@ verify_runtime_worker() {
     echo "runtime worker must not carry sandbox or App Group entitlements" >&2
     exit 1
   fi
-  if ! /usr/bin/grep -q 'com.apple.security.virtualization' <<<"$entitlements"; then
-    echo "runtime worker is missing virtualization entitlement" >&2
+  if /usr/bin/grep -q 'com.apple.security.virtualization' <<<"$entitlements"; then
+    echo "QEMU runtime worker must not carry the unused virtualization entitlement" >&2
     exit 1
   fi
 }
