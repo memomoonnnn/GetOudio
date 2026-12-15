@@ -25,7 +25,7 @@ struct DashboardView: View {
                         Label("扩展", systemImage: "puzzlepiece.extension")
                             .font(.headline)
 
-                        Text("你需要启用以下扩展，这使你可在访达右键菜单中使用「Get Oudio」，也可从 Apple Music 将 URL 分享给它。")
+                        Text("所需的拓展使你能够在访达的右键菜单中使用「Get Oudio」，也能够从 Apple Music 将 URL 分享给它。")
                         .font(.callout)
                         .foregroundStyle(.secondary)
 
@@ -51,7 +51,7 @@ struct DashboardView: View {
                         Label("文件/文件夹访问权限", systemImage: "folder.badge.gearshape")
                             .font(.headline)
 
-                        Text("于此授权「Get Oudio」可以访问的文件夹。它们决定了访达菜单拓展和转换功能可以生效的范围。另外受Mac的稳定性影响，加入外部磁盘通常是不生效的。")
+                        Text("授权「Get Oudio」可以访问的文件夹决定了访达菜单拓展和转换功能可以生效的范围；但加入外部磁盘通常是不生效的。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
 
@@ -71,7 +71,7 @@ struct DashboardView: View {
                             systemExtensionSettings.restartFinder()
                         } label: {
                             Label(
-                                systemExtensionSettings.isRestartingFinder ? "正在重启…" : "重启访达",
+                                systemExtensionSettings.isRestartingFinder ? "正在重启……" : "重启访达",
                                 systemImage: "arrow.clockwise"
                             )
                             .fontWeight(.semibold)
@@ -99,7 +99,7 @@ struct DashboardView: View {
                         Label("权限", systemImage: "lock.shield")
                             .font(.headline)
 
-                        Text("你需要批准以下系统权限，以使用录音、后台任务和通知横幅。")
+                        Text("所需的权限使你能够使用录音、后台任务及显示通知横幅。")
                             .font(.callout)
                             .foregroundStyle(.secondary)
 
@@ -155,7 +155,7 @@ struct DashboardView: View {
                                     .disabled(backgroundAgentAuthorization.isChangingRegistration)
                             }
 
-                            Text("为了避免窗口的打扰，「Get Oudio」需要后台进程处理所有任务。由于我没有支付Apple的开发者年费...所以只能在此用传统手段注册和注销它们。")
+                            Text("为了避免窗口的打扰，「Get Oudio」需要后台进程处理所有任务。由于我没有支付Apple的开发者年费……所以只能在此用传统手段注册和注销它们。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
 

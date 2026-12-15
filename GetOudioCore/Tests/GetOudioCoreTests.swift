@@ -1867,12 +1867,10 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertFalse(wrapper.loginStatus().isAuthenticated)
     }
 
-    func testQEMUInstallPreservesMutableDiskOnSecondInstall() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    private func makeQEMUArchive(in root: URL) async throws -> URL {
         let fixture = root.appendingPathComponent("fixture", isDirectory: true)
         let qemu = fixture.appendingPathComponent("qemu", isDirectory: true)
         let archive = root.appendingPathComponent("package.zip")
-        defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: qemu.appendingPathComponent("bin", isDirectory: true), withIntermediateDirectories: true)
         let executable = qemu.appendingPathComponent("bin/qemu-system-x86_64")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
@@ -1889,12 +1887,72 @@ final class GetOudioCoreTests: XCTestCase {
             arguments: ["-c", "-k", fixture.path, archive.path]
         )
         XCTAssertTrue(zip.succeeded)
+        return archive
+    }
 
+    func testQEMUInstallRemovesOnlyManagedArtifactsAfterSuccess() async throws {
+        let fm = FileManager.default
+        let root = try makeTemporaryDirectory()
+        defer { try? fm.removeItem(at: root) }
+        let archive = try await makeQEMUArchive(in: root)
+        let manager = AppleMusicRuntimeManager(
+            rootURL: root.appendingPathComponent("managed"),
+            settingsStore: nil,
+            qemuArtifactSHA256: try ManagedRuntimeArtifactVerifier.sha256(of: archive)
+        )
+        let downloads = manager.downloadsDirectory
+        try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let cached = downloads.appendingPathComponent("\(AppleMusicRuntimeManager.qemuVersion).zip")
+        try fm.copyItem(at: archive, to: cached)
+        _ = try await manager.installManagedRuntime()
+        XCTAssertFalse(fm.fileExists(atPath: cached.path))
+
+        let old = manager.rootURL.appendingPathComponent("lite-qemu-123abcd")
+        let oldZIP = downloads.appendingPathComponent("lite-qemu-123abcd.zip")
+        let partial = downloads.appendingPathComponent("lite-qemu-123abcd.zip.part")
+        let unrelated = downloads.appendingPathComponent("other.zip")
+        let custom = manager.rootURL.appendingPathComponent("lite-qemu-custom")
+        let link = manager.rootURL.appendingPathComponent("lite-qemu-abcdef0")
+        let marker = manager.wrapperDataDirectory.appendingPathComponent(".qemu-login-completed")
+        try fm.copyItem(at: manager.qemuPackageDirectory, to: old)
+        try fm.copyItem(at: manager.qemuPackageDirectory, to: custom)
+        try fm.createSymbolicLink(at: link, withDestinationURL: custom)
+        for item in [cached, oldZIP, partial, unrelated, marker] { try Data("test".utf8).write(to: item) }
+        XCTAssertTrue(manager.localComponentStatuses()[0].isReady)
+        XCTAssertTrue(fm.fileExists(atPath: old.path))
+        XCTAssertTrue(fm.fileExists(atPath: oldZIP.path))
+
+        // A current receipt can coexist with a process launched by an older installer.
+        let child = try Process.run(URL(fileURLWithPath: "/bin/sleep"), arguments: ["60"])
+        defer { if child.isRunning { child.terminate() } }
+        let record = manager.rootURL.appendingPathComponent("qemu-process.json")
+        try JSONEncoder().encode(XCTUnwrap(ProcessIdentity.running(child.processIdentifier))).write(to: record)
+        _ = try await manager.installManagedRuntime()
+        XCTAssertTrue(child.isRunning)
+        XCTAssertTrue(fm.fileExists(atPath: old.path))
+        try fm.removeItem(at: record)
+
+        let result = try await manager.installManagedRuntime()
+        XCTAssertTrue(result.installedComponents.isEmpty)
+        for item in [old, oldZIP, cached] { XCTAssertFalse(fm.fileExists(atPath: item.path), item.lastPathComponent) }
+        for item in [manager.qemuURL, manager.qemuDataImageURL, marker, custom, link, partial, unrelated, archive] {
+            XCTAssertTrue(fm.fileExists(atPath: item.path), item.lastPathComponent)
+        }
+    }
+
+    func testQEMUInstallPreservesMutableDiskOnSecondInstall() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let managed = root.appendingPathComponent("managed", isDirectory: true)
+        let downloads = managed.appendingPathComponent("downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let archive = downloads.appendingPathComponent("lite-qemu-7654321.zip")
+        try FileManager.default.moveItem(at: try await makeQEMUArchive(in: root), to: archive)
         let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
         let manager = AppleMusicRuntimeManager(
-            rootURL: root.appendingPathComponent("managed", isDirectory: true),
+            rootURL: managed,
             settingsStore: SettingsStore(defaults: defaults),
             resourceRoot: nil,
             qemuArtifactURL: archive,
@@ -1924,14 +1982,21 @@ final class GetOudioCoreTests: XCTestCase {
         let identity = try XCTUnwrap(ProcessIdentity.running(server.processIdentifier))
         let record = manager.rootURL.appendingPathComponent("qemu-process.json")
         try JSONEncoder().encode(identity).write(to: record)
+        let oldZIP = manager.downloadsDirectory.appendingPathComponent("\(previous).zip")
+        try Data("old".utf8).write(to: oldZIP)
         let upgraded = try await manager.installManagedRuntime()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldPackage.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: oldZIP.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.path))
         XCTAssertEqual(upgraded.installedComponents, [.wrapperQEMU])
         XCTAssertNotEqual(ProcessIdentity.running(identity.pid), identity)
         XCTAssertFalse(FileManager.default.fileExists(atPath: record.path))
         XCTAssertTrue(manager.localComponentStatuses()[0].isReady)
         XCTAssertEqual(try Data(contentsOf: manager.qemuDataImageURL).prefix(4), Data("keep".utf8))
 
-        // A failed receipt write must restore the previous program.
+        // A failed receipt write must restore the previous program and skip cleanup.
+        try FileManager.default.copyItem(at: manager.qemuPackageDirectory, to: oldPackage)
+        try Data("old".utf8).write(to: oldZIP)
         let sentinel = manager.qemuPackageDirectory.appendingPathComponent("previous")
         try Data().write(to: sentinel)
         try FileManager.default.removeItem(at: store.url)
@@ -1941,6 +2006,8 @@ final class GetOudioCoreTests: XCTestCase {
             XCTFail("Expected a receipt write error")
         } catch {
             XCTAssertTrue(FileManager.default.fileExists(atPath: sentinel.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: oldPackage.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: oldZIP.path))
             XCTAssertEqual(try Data(contentsOf: manager.qemuDataImageURL).prefix(4), Data("keep".utf8))
         }
     }

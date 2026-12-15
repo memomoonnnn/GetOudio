@@ -137,6 +137,16 @@ final class AppleMusicQEMUProcess {
         }
     }
 
+    // Earlier installers could leave the old server running with a new receipt.
+    // A no-op install must neither stop it nor remove its program.
+    var canRemoveOldPrograms: Bool {
+        guard !Self.login.isRunning else { return false }
+        guard let identity = recordedIdentity(), ProcessIdentity.running(identity.pid) == identity else { return true }
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        guard proc_pidpath(identity.pid, &path, UInt32(path.count)) > 0 else { return false }
+        return String(cString: path) == runtimeManager.qemuURL.resolvingSymlinksInPath().path
+    }
+
     func prepareForUpdate() throws -> Bool {
         guard !Self.login.isRunning else {
             throw ProcessRunnerError.processFailed("Apple Music 登录正在进行，请稍后再更新。")

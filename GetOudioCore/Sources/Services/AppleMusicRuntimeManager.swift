@@ -179,11 +179,15 @@ public final class AppleMusicRuntimeManager {
         }
     }
 
+    private static func isQEMUVersion(_ name: String) -> Bool {
+        name.range(of: #"\Alite-qemu-[0-9a-f]{7,40}\z"#, options: .regularExpression) != nil
+    }
+
     private var qemuUpdateState: ManagedRuntimeComponentUpdateState {
         var directory = qemuDirectory
         if let version = receiptStore.receipt(for: .wrapperQEMU)?.version,
            version != Self.qemuVersion,
-           version.range(of: #"^lite-qemu-[0-9a-f]{7,40}$"#, options: .regularExpression) != nil {
+           Self.isQEMUVersion(version) {
             directory = rootURL.appendingPathComponent(version).appendingPathComponent("qemu")
         }
         let installed = validProgram(at: directory) && validDisk(at: qemuDataImageURL)
@@ -260,8 +264,11 @@ public final class AppleMusicRuntimeManager {
             }
             try fileManager.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
             try fileManager.createDirectory(at: wrapperDataDirectory, withIntermediateDirectories: true)
+            let runtime = AppleMusicQEMUProcess(runtimeManager: self)
             if qemuUpdateState == .current {
                 isEnabled = true
+                // An explicit install also retires leftovers from older installers.
+                pruneQEMUArtifacts(removeOldPrograms: runtime.canRemoveOldPrograms)
                 writeProgress("wrapper-lite QEMU 已就绪", completed: 1, total: 1, isActive: false)
                 return AppleMusicRuntimeInstallResult(installedComponents: [], messages: ["wrapper-lite QEMU 已就绪，跳过下载"])
             }
@@ -289,7 +296,6 @@ public final class AppleMusicRuntimeManager {
                 throw InstallError.invalidPackage("wrapper-lite QEMU 发布包缺少必要文件。")
             }
 
-            let runtime = AppleMusicQEMUProcess(runtimeManager: self)
             // The account disk is mutable and deliberately lives outside the versioned package.
             if !fileManager.fileExists(atPath: qemuDataImageURL.path) {
                 let temporaryDisk = wrapperDataDirectory.appendingPathComponent(".data-\(UUID().uuidString).img")
@@ -332,14 +338,17 @@ public final class AppleMusicRuntimeManager {
             isEnabled = true
             // Only restore a service that was already running. Fresh installs and
             // status queries must not boot a guest.
+            var removeOldPrograms = true
             if resumeServer {
                 writeProgress("正在恢复 wrapper-lite QEMU 服务...", completed: 0, total: 1, isActive: true)
                 do {
                     try await runtime.ensureServerRunning(useSystemProxy: useSystemProxy)
                 } catch {
+                    removeOldPrograms = false
                     DiagnosticLog.append("[Install] QEMU 已更新，服务将在下次下载时重试启动。")
                 }
             }
+            pruneQEMUArtifacts(removeOldPrograms: removeOldPrograms)
             writeProgress("wrapper-lite QEMU 安装完成", completed: 1, total: 1, isActive: false)
             return AppleMusicRuntimeInstallResult(
                 installedComponents: [.wrapperQEMU],
@@ -349,6 +358,46 @@ public final class AppleMusicRuntimeManager {
             isEnabled = previousEnabled
             writeProgress("wrapper-lite QEMU 安装失败：\(error.localizedDescription)", completed: 0, total: 1, isActive: false)
             throw error
+        }
+    }
+
+    // Only called after an install has committed. Cleanup failures must not
+    // invalidate the receipt or undo a working installation.
+    private func pruneQEMUArtifacts(removeOldPrograms: Bool) {
+        guard qemuUpdateState == .current else { return }
+        let source = qemuArtifactURL.isFileURL ? qemuArtifactURL.resolvingSymlinksInPath().path : nil
+        removeManagedItems(in: downloadsDirectory) { url, type in
+            type == .typeRegular && url.pathExtension == "zip"
+                && Self.isQEMUVersion(url.deletingPathExtension().lastPathComponent)
+                && url.resolvingSymlinksInPath().path != source
+        }
+        guard removeOldPrograms else { return }
+        let current = qemuURL.resolvingSymlinksInPath().path
+        removeManagedItems(in: rootURL) { url, type in
+            guard type == .typeDirectory, url.lastPathComponent != Self.qemuVersion,
+                  Self.isQEMUVersion(url.lastPathComponent) else { return false }
+            let prefix = url.resolvingSymlinksInPath().path + "/"
+            return !current.hasPrefix(prefix) && source?.hasPrefix(prefix) != true
+                && validProgram(at: url.appendingPathComponent("qemu"))
+        }
+    }
+
+    private func removeManagedItems(in directory: URL, matching shouldRemove: (URL, FileAttributeType) -> Bool) {
+        do {
+            // Never follow a symlinked downloads directory into another location.
+            let attributes = try fileManager.attributesOfItem(atPath: directory.path)
+            guard attributes[.type] as? FileAttributeType == .typeDirectory else { return }
+            for url in try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                do {
+                    guard let type = try fileManager.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType,
+                          shouldRemove(url, type) else { continue }
+                    try fileManager.removeItem(at: url)
+                } catch {
+                    DiagnosticLog.append("[Install] 清理 QEMU 旧文件失败，错误码 \((error as NSError).code)")
+                }
+            }
+        } catch {
+            DiagnosticLog.append("[Install] 检查 QEMU 清理目录失败，错误码 \((error as NSError).code)")
         }
     }
 
