@@ -418,7 +418,9 @@ public final class NotificationService {
         if isAppleMusicDownload {
             content.body = AppleMusicDownloadNotificationFormatter.completionMessage(
                 successCount: summary.successCount,
-                failureCount: summary.failureCount
+                failureCount: summary.failureCount,
+                skippedCount: summary.skippedCount ?? 0,
+                wasCancelled: summary.wasCancelled == true
             )
             if summary.failureCount > 0 {
                 content.categoryIdentifier = AppleMusicNotification.appleMusicFailureCategoryIdentifier

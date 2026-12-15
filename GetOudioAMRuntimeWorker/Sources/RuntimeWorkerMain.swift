@@ -53,6 +53,7 @@ enum GetOudioAMRuntimeWorker {
                 resourceRoot: resourceRoot,
                 progressHandler: { state.publish(progress: $0) }
             )
+            let wrapper = AppleMusicWrapperRuntime(runtimeManager: manager)
             switch request.command {
             case .healthCheck:
                 return AppleMusicRuntimeAgentResponseEnvelope(id: request.id)
@@ -62,8 +63,8 @@ enum GetOudioAMRuntimeWorker {
                     statusReport: await statusReport(manager: manager)
                 )
             case .install:
-                _ = try await manager.installManagedRuntime(useSystemProxy: request.executionSettings?.useSystemProxy == true)
-                loginState.publish(await wrapperRuntime(manager: manager).loginStatus())
+                _ = try await manager.installManagedRuntime()
+                loginState.publish(await wrapper.loginStatus())
                 return AppleMusicRuntimeAgentResponseEnvelope(
                     id: request.id,
                     statusReport: await statusReport(manager: manager)
@@ -82,6 +83,7 @@ enum GetOudioAMRuntimeWorker {
                 let summary = await worker(
                     resourceRoot: resourceRoot,
                     manager: manager,
+                    wrapperRuntime: wrapper,
                     state: state,
                     executionSettings: request.executionSettings
                 )
@@ -92,10 +94,6 @@ enum GetOudioAMRuntimeWorker {
                     throw ProcessRunnerError.processFailed("initialize 请求缺少凭据。")
                 }
                 loginState.publish(.init(phase: .starting, message: "正在启动 Apple Music 登录"))
-                let wrapper = wrapperRuntime(
-                    manager: manager,
-                    useSystemProxy: initializeRequest.useSystemProxy
-                )
                 let summary = await worker(
                     resourceRoot: resourceRoot,
                     manager: manager,
@@ -106,8 +104,7 @@ enum GetOudioAMRuntimeWorker {
                     .initializeWrapper(
                         username: initializeRequest.username,
                         password: initializeRequest.password,
-                        verificationCode: initializeRequest.verificationCode,
-                        useSystemProxy: initializeRequest.useSystemProxy
+                        verificationCode: initializeRequest.verificationCode
                     )
                 if summary.failureCount == 0 {
                     monitorLoginStatus(
@@ -126,6 +123,7 @@ enum GetOudioAMRuntimeWorker {
                 let summary = await worker(
                     resourceRoot: resourceRoot,
                     manager: manager,
+                    wrapperRuntime: wrapper,
                     state: state,
                     executionSettings: request.executionSettings
                 )
@@ -135,7 +133,7 @@ enum GetOudioAMRuntimeWorker {
                 }
                 return AppleMusicRuntimeAgentResponseEnvelope(id: request.id, summary: summary)
             case .wrapperStatus:
-                let status = await loginState.reconcile(runtime: wrapperRuntime(manager: manager))
+                let status = await loginState.reconcile(runtime: wrapper)
                 return AppleMusicRuntimeAgentResponseEnvelope(id: request.id, wrapperLoginStatus: status)
             case .stopRuntime:
                 try await manager.stopManagedRuntime()
@@ -146,7 +144,7 @@ enum GetOudioAMRuntimeWorker {
             case .progress:
                 return AppleMusicRuntimeAgentResponseEnvelope(id: request.id, progress: state.progress)
             case .snapshot:
-                _ = await loginState.reconcile(runtime: wrapperRuntime(manager: manager))
+                _ = await loginState.reconcile(runtime: wrapper)
                 return AppleMusicRuntimeAgentResponseEnvelope(
                     id: request.id,
                     wrapperLoginSnapshot: loginState.snapshot
@@ -177,31 +175,19 @@ enum GetOudioAMRuntimeWorker {
     private static func worker(
         resourceRoot: URL?,
         manager: AppleMusicRuntimeManager,
-        wrapperRuntime: AppleMusicWrapperRuntime? = nil,
+        wrapperRuntime: AppleMusicWrapperRuntime,
         state: RuntimeWorkerState,
         executionSettings: AppleMusicRuntimeExecutionSettings?
     ) -> AppleMusicDownloadService {
         AppleMusicDownloadService(
             componentManager: BundledComponentManager(resourceRoot: resourceRoot),
             runtimeManager: manager,
-            wrapperRuntime: wrapperRuntime ?? self.wrapperRuntime(
-                manager: manager,
-                useSystemProxy: executionSettings?.useSystemProxy
-            ),
-            settingsStore: nil,
-            agentClient: nil,
+            wrapperRuntime: wrapperRuntime,
             useAgent: false,
             cancellationRequested: { state.isCancellationRequested },
             executionSettings: executionSettings,
             progressHandler: { state.publish(progress: $0) }
         )
-    }
-
-    private static func wrapperRuntime(
-        manager: AppleMusicRuntimeManager,
-        useSystemProxy: Bool? = nil
-    ) -> AppleMusicWrapperRuntime {
-        AppleMusicWrapperRuntime(runtimeManager: manager, systemProxyEnabled: useSystemProxy)
     }
 
     private static func monitorLoginStatus(

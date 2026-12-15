@@ -69,11 +69,11 @@ public final class AppleMusicRuntimeManager {
         }
     }
 
-    public static let qemuVersion = "lite-qemu-3c05cb7"
+    public static let qemuVersion = "lite-qemu-d6d1ff8"
     public static let qemuArtifactURL = URL(
         string: "https://github.com/memomoonnnn/wrapper/releases/download/\(qemuVersion)/wrapper-lite-qemu-macos-aarch64.zip"
     )!
-    public static let qemuArtifactSHA256 = "a1f7f0b85454417a621a3e94b58ed95bb019f3a8a7e12eb68a6ac64133a125d5"
+    public static let qemuArtifactSHA256 = "3000299de3231fa1c03b86af61410d999f9646e480074b05417d198384755ee8"
     static let downloadAttemptCount = 9
 
     private let fileManager: FileManager
@@ -255,7 +255,7 @@ public final class AppleMusicRuntimeManager {
         }
     }
 
-    public func installManagedRuntime(useSystemProxy: Bool = false) async throws -> AppleMusicRuntimeInstallResult {
+    public func installManagedRuntime() async throws -> AppleMusicRuntimeInstallResult {
         let previousEnabled = isEnabled
         writeProgress("正在准备 wrapper-lite QEMU...", completed: 0, total: 1, isActive: true)
         do {
@@ -342,7 +342,7 @@ public final class AppleMusicRuntimeManager {
             if resumeServer {
                 writeProgress("正在恢复 wrapper-lite QEMU 服务...", completed: 0, total: 1, isActive: true)
                 do {
-                    try await runtime.ensureServerRunning(useSystemProxy: useSystemProxy)
+                    try await runtime.ensureServerRunning()
                 } catch {
                     removeOldPrograms = false
                     DiagnosticLog.append("[Install] QEMU 已更新，服务将在下次下载时重试启动。")

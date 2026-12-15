@@ -4,8 +4,18 @@ public struct ConversionSummary: Codable, Equatable, Sendable {
     public var successCount: Int
     public var failureCount: Int
     public var messages: [String]
+    public var skippedCount: Int?
+    public var wasCancelled: Bool?
 
-    public var totalCount: Int { successCount + failureCount }
+    public var totalCount: Int { successCount + failureCount + (skippedCount ?? 0) }
+
+    public mutating func merge(_ other: ConversionSummary) {
+        successCount += other.successCount
+        failureCount += other.failureCount
+        messages += other.messages
+        if let skipped = other.skippedCount { skippedCount = (skippedCount ?? 0) + skipped }
+        if other.wasCancelled == true { wasCancelled = true }
+    }
 
     public init(successCount: Int, failureCount: Int, messages: [String]) {
         self.successCount = successCount

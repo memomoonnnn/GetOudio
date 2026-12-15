@@ -48,20 +48,12 @@ actor BackgroundTaskCoordinator {
     }
 
     private func execute(_ jobs: [JobRequest]) async -> ConversionSummary {
-        var successCount = 0
-        var failureCount = 0
-        var messages: [String] = []
+        var result = ConversionSummary(successCount: 0, failureCount: 0, messages: [])
         let progress: @Sendable (JobRequest, JobProgressPhase, String?) -> Void = { job, phase, message in
             DiagnosticLog.append(
                 "agent progress \(job.fileURL.lastPathComponent) → \(phase.rawValue)" +
                 (message.map { " | \($0)" } ?? "")
             )
-        }
-
-        func merge(_ summary: ConversionSummary) {
-            successCount += summary.successCount
-            failureCount += summary.failureCount
-            messages += summary.messages
         }
 
         let transcodeJobs = jobs.filter { if case .transcode = $0.operation { true } else { false } }
@@ -70,20 +62,20 @@ actor BackgroundTaskCoordinator {
         let appleMusicJobs = jobs.filter { if case .appleMusicDownload = $0.operation { true } else { false } }
 
         if !transcodeJobs.isEmpty {
-            merge(await audioService.convert(transcodeJobs, progressHandler: progress))
+            result.merge(await audioService.convert(transcodeJobs, progressHandler: progress))
         }
         if !extractJobs.isEmpty {
-            merge(await mediaService.extractAudio(from: extractJobs, progressHandler: progress))
+            result.merge(await mediaService.extractAudio(from: extractJobs, progressHandler: progress))
         }
         if !ncmJobs.isEmpty {
-            merge(await ncmService.convert(ncmJobs, progressHandler: progress))
+            result.merge(await ncmService.convert(ncmJobs, progressHandler: progress))
         }
         if !appleMusicJobs.isEmpty {
             await notificationService.notifyAppleMusicDownloadStarted()
             do {
-                merge(try await appleMusicWorker.download(appleMusicJobs))
+                result.merge(try await appleMusicWorker.download(appleMusicJobs))
             } catch {
-                merge(ConversionSummary(
+                result.merge(ConversionSummary(
                     successCount: 0,
                     failureCount: appleMusicJobs.count,
                     messages: [error.localizedDescription]
@@ -91,11 +83,7 @@ actor BackgroundTaskCoordinator {
             }
         }
 
-        return ConversionSummary(
-            successCount: successCount,
-            failureCount: failureCount,
-            messages: messages
-        )
+        return result
     }
 
     private func writeConversionLog(summary: ConversionSummary, jobs: [JobRequest]) {

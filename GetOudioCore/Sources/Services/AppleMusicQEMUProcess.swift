@@ -25,7 +25,7 @@ final class AppleMusicQEMUProcess {
     private var markerURL: URL { runtimeManager.wrapperDataDirectory.appendingPathComponent(".qemu-login-completed") }
     private var argsURL: URL { runtimeManager.rootURL.appendingPathComponent("qemu-guest-args.txt") }
 
-    func initialize(username: String, password: String, verificationCode: String?, useSystemProxy: Bool) async throws -> ProcessResult {
+    func initialize(username: String, password: String, verificationCode: String?) async throws -> ProcessResult {
         try runtimeManager.ensureEnabledAndInstalled()
         guard (1...512).contains(username.utf8.count), (1...4096).contains(password.utf8.count),
               username.rangeOfCharacter(from: .controlCharacters) == nil,
@@ -42,8 +42,7 @@ final class AppleMusicQEMUProcess {
             throw ProcessRunnerError.processFailed("Apple Music 登录正在进行。")
         }
         try stopServer()
-        let proxy = useSystemProxy ? Self.systemProxyURL() : nil
-        try writeGuestArguments(login: true, proxy: proxy)
+        try writeGuestArguments(login: true)
 
         let input = Pipe()
         let output = Pipe()
@@ -101,17 +100,16 @@ final class AppleMusicQEMUProcess {
         if fileManager.fileExists(atPath: markerURL.path) { try fileManager.removeItem(at: markerURL) }
     }
 
-    func ensureServerRunning(useSystemProxy: Bool) async throws {
+    func ensureServerRunning() async throws {
         try runtimeManager.ensureEnabledAndInstalled()
         guard loginStatus().isAuthenticated else {
             throw ProcessRunnerError.processFailed("Apple Music 尚未完成初始化。")
         }
-        let proxy = useSystemProxy ? Self.systemProxyURL() : nil
         if let identity = recordedIdentity(),
-           (try? String(contentsOf: argsURL, encoding: .utf8)) == guestArguments(login: false, proxy: proxy),
-           await serverIsReady(identity) { return }
+           (try? String(contentsOf: argsURL, encoding: .utf8)) == guestArguments(login: false),
+           try await checkServer(identity, verify: false) { return }
         try stopServer()
-        try writeGuestArguments(login: false, proxy: proxy)
+        try writeGuestArguments(login: false)
         let process = configuredProcess()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
@@ -126,7 +124,7 @@ final class AppleMusicQEMUProcess {
             for _ in 0..<35 {
                 try Task.checkCancellation()
                 if !process.isRunning { break }
-                if await serverIsReady(identity) { return }
+                if try await checkServer(identity, verify: false) { return }
                 try await Task.sleep(nanoseconds: 1_000_000_000)
             }
             throw ProcessRunnerError.processFailed("wrapper-lite QEMU 未提供已登录服务，请检查 12340 端口及登录状态。")
@@ -198,37 +196,58 @@ final class AppleMusicQEMUProcess {
         return false
     }
 
-    private func serverIsReady(_ identity: ProcessIdentity) async -> Bool {
-        guard Self.ownsListener(identity) else { return false }
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:12340/status")!)
-        request.timeoutInterval = 3
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        guard let (data, response) = try? await Self.statusSession.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200
-        else { return false }
-        return Self.statusIsReady(data) && Self.ownsListener(identity)
+    func verifySession() async throws {
+        guard let identity = recordedIdentity() else { return }
+        // A failed remote check is inconclusive. Only an explicit rejection invalidates login.
+        _ = try await checkServer(identity, verify: true)
     }
 
-    static func statusIsReady(_ data: Data) -> Bool {
-        guard let status = try? JSONDecoder().decode(QEMUStatus.self, from: data) else { return false }
-        return status.code == 0 && !status.data.regions.isEmpty
+    private func checkServer(_ identity: ProcessIdentity, verify: Bool) async throws -> Bool {
+        guard Self.ownsListener(identity) else { return false }
+        let path = verify ? "status?verify=1" : "status"
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:12340/" + path)!)
+        request.timeoutInterval = verify ? 6 : 3
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await Self.statusSession.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              response.url == request.url,
+              recordedIdentity() == identity, Self.ownsListener(identity)
+        else { return false }
+        return try reconcileServerStatus(data)
+    }
+
+    func reconcileServerStatus(_ data: Data) throws -> Bool {
+        guard let status = try? JSONDecoder().decode(QEMUStatus.self, from: data),
+              status.code == 0 else { return false }
+        if status.data.authState == "login_required" {
+            try clearAuthenticationState()
+            throw ProcessRunnerError.processFailed("Apple Music 登录已失效，请重新初始化。")
+        }
+        return status.data.regions.contains { !$0.isEmpty }
     }
 
     private struct QEMUStatus: Decodable {
         let code: Int
-        let data: Regions
-        struct Regions: Decodable { let regions: [String] }
+        let data: Session
+        struct Session: Decodable {
+            let regions: [String]
+            let authState: String?
+
+            enum CodingKeys: String, CodingKey {
+                case regions
+                case authState = "auth_state"
+            }
+        }
     }
 
-    private func guestArguments(login: Bool, proxy: URL?) -> String {
+    private func guestArguments(login: Bool) -> String {
         var arguments = login ? ["--login-stdin"] : []
-        if let proxy { arguments += ["--proxy", proxy.absoluteString] }
         arguments += ["--base-dir", "/data", "--host", "0.0.0.0", "--port", "12340"]
         return arguments.joined(separator: "\n") + "\n"
     }
 
-    private func writeGuestArguments(login: Bool, proxy: URL?) throws {
-        try guestArguments(login: login, proxy: proxy).write(to: argsURL, atomically: true, encoding: .utf8)
+    private func writeGuestArguments(login: Bool) throws {
+        try guestArguments(login: login).write(to: argsURL, atomically: true, encoding: .utf8)
     }
 
     private func configuredProcess() -> Process {
@@ -255,38 +274,6 @@ final class AppleMusicQEMUProcess {
             "-drive", "file=\(dataImage.path),format=raw,if=virtio",
             "-fw_cfg", "name=opt/lite_args,file=\(guestArgs.path)"
         ]
-    }
-
-    private static func systemProxyURL() -> URL? {
-        guard let settings = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else { return nil }
-        return proxyURL(from: settings)
-    }
-
-    static func proxyURL(from settings: [String: Any]) -> URL? {
-        for (enabled, hostKey, portKey) in [
-            (kCFNetworkProxiesHTTPSEnable, kCFNetworkProxiesHTTPSProxy, kCFNetworkProxiesHTTPSPort),
-            (kCFNetworkProxiesHTTPEnable, kCFNetworkProxiesHTTPProxy, kCFNetworkProxiesHTTPPort)
-        ] {
-            guard (settings[enabled as String] as? NSNumber)?.boolValue == true,
-                  var host = settings[hostKey as String] as? String,
-                  let port = settings[portKey as String] as? NSNumber,
-                  (1...65535).contains(port.intValue), !host.isEmpty
-            else { continue }
-            if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
-            var ipv6 = in6_addr()
-            if ["localhost", "127.0.0.1", "::1"].contains(host.lowercased()) {
-                host = "10.0.2.2"
-            } else if host.contains(":") {
-                guard !host.utf8.contains(0), inet_pton(AF_INET6, host, &ipv6) == 1 else { continue }
-                host = "[\(host)]"
-            } else {
-                guard !host.isEmpty, host.allSatisfy({
-                    $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == ".")
-                }) else { continue }
-            }
-            return URL(string: "http://\(host):\(port.intValue)")
-        }
-        return nil
     }
 }
 

@@ -13,7 +13,6 @@ public final class SettingsStore {
         public static let appleMusicOutputPath = "appleMusicOutputPath"
         public static let appleMusicDownloadMode = "appleMusicDownloadMode"
         public static let isAppleMusicDownloadEnabled = "isAppleMusicDownloadEnabled"
-        public static let appleMusicUseSystemProxy = "appleMusicUseSystemProxy"
         public static let defaultAudioPlayerPath = "defaultAudioPlayerPath"
         public static let recordingBridgeDeviceUID = "recordingBridgeDeviceUID"
         public static let recordingCacheLimitBytes = "recordingCacheLimitBytes"
@@ -204,11 +203,6 @@ public final class SettingsStore {
     public var isAppleMusicDownloadEnabled: Bool {
         get { defaults.bool(forKey: Keys.isAppleMusicDownloadEnabled) }
         set { defaults.set(newValue, forKey: Keys.isAppleMusicDownloadEnabled) }
-    }
-
-    public var appleMusicUseSystemProxy: Bool {
-        get { defaults.bool(forKey: Keys.appleMusicUseSystemProxy) }
-        set { defaults.set(newValue, forKey: Keys.appleMusicUseSystemProxy) }
     }
 
     public var defaultAudioPlayerURL: URL? {

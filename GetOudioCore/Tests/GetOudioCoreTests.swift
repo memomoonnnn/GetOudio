@@ -1,4 +1,3 @@
-import CFNetwork
 import Darwin
 import UserNotifications
 import XCTest
@@ -1420,19 +1419,6 @@ final class GetOudioCoreTests: XCTestCase {
         )
     }
 
-    func testAppleMusicSystemProxyIsDisabledByDefaultAndPersists() {
-        let suiteName = "GetOudioCoreTests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        let store = SettingsStore(defaults: defaults)
-        XCTAssertFalse(store.appleMusicUseSystemProxy)
-
-        store.appleMusicUseSystemProxy = true
-
-        XCTAssertTrue(SettingsStore(defaults: defaults).appleMusicUseSystemProxy)
-    }
-
     func testAppleMusicDownloadFormatArguments() {
         XCTAssertEqual(AppleMusicDownloadFormat.alac.downloaderArguments, [])
         XCTAssertEqual(AppleMusicDownloadFormat.aac.downloaderArguments, ["--aac", "--aac-type", "aac"])
@@ -1622,6 +1608,66 @@ final class GetOudioCoreTests: XCTestCase {
         )
     }
 
+    func testAppleMusicMissingCompletionCountsOnceAndPreservesPreviousResults() throws {
+        let old = Data(#"{"successCount":2,"failureCount":0,"messages":[]}"#.utf8)
+        var summary = try JSONDecoder().decode(ConversionSummary.self, from: old)
+        XCTAssertEqual(summary.recordDownload(nil, succeeded: false, cancelled: false, failureMessage: "exit"),
+                       "Apple Music 下载失败")
+        let failed = AppleMusicDownloaderRunCompletion(status: "failed", completed: 1, warnings: 1, failures: 2)
+        _ = summary.recordDownload(failed, succeeded: false, cancelled: false, failureMessage: "failed")
+        XCTAssertEqual(summary.successCount, 3)
+        XCTAssertEqual(summary.failureCount, 3)
+        XCTAssertEqual(summary.skippedCount, 1)
+        XCTAssertEqual(summary.messages, ["exit", "failed"])
+        XCTAssertEqual(summary.totalCount, 7)
+    }
+
+    func testInterruptedAlbumPreservesItemsUntilAuthoritativeRunCompletion() {
+        let tracker = AppleMusicDownloaderEventTracker()
+        _ = tracker.observe("""
+        {"schema_version":1,"event":"item_completed","sequence":1,"run_id":"run"}
+        {"schema_version":1,"event":"item_failed","sequence":2,"run_id":"run","data":{"code":"unavailable"}}
+        {"schema_version":1,"event":"item_failed","sequence":3,"run_id":"run","data":{"code":"download_failed"}}
+
+        """)
+        var result = ConversionSummary(successCount: 0, failureCount: 0, messages: [])
+        _ = result.recordDownload(tracker.completion, interruptedItems: tracker.interruptedItems,
+                                  succeeded: false, cancelled: false, failureMessage: "exit")
+        XCTAssertEqual(result.successCount, 1)
+        XCTAssertEqual(result.failureCount, 1)
+        XCTAssertEqual(result.skippedCount, 1)
+        _ = tracker.observe("""
+        {"schema_version":1,"event":"run_completed","sequence":4,"run_id":"run","data":{"status":"failed","completed":3,"failures":2}}
+
+        """)
+        XCTAssertNil(tracker.interruptedItems)
+        XCTAssertEqual(tracker.completion?.completed, 3)
+    }
+
+    func testAppleMusicPartialAndCancellationSurviveQueueAndNotificationTransport() throws {
+        var summary = ConversionSummary(successCount: 0, failureCount: 0, messages: [])
+        let partial = AppleMusicDownloaderRunCompletion(status: "partial", completed: 2, warnings: 3, failures: 0)
+        _ = summary.recordDownload(partial, succeeded: false, cancelled: false, failureMessage: "partial")
+        XCTAssertEqual(summary.failureCount, 0)
+        XCTAssertEqual(summary.skippedCount, 3)
+        XCTAssertEqual(AppleMusicDownloadNotificationFormatter.completionMessage(
+            successCount: 2, failureCount: 0, skippedCount: 3
+        ), "下载部分完成：成功 2 首，失败 0 首，跳过 3 项。")
+
+        var cancelled = ConversionSummary(successCount: 0, failureCount: 0, messages: [])
+        _ = cancelled.recordDownload(nil, succeeded: false, cancelled: true, failureMessage: "terminated")
+        XCTAssertEqual(AppleMusicDownloadNotificationFormatter.completionMessage(
+            successCount: 0, failureCount: 0, wasCancelled: true
+        ), "下载已停止。")
+        summary.merge(cancelled)
+        let result = try JSONDecoder().decode(ConversionSummary.self, from: JSONEncoder().encode(summary))
+        XCTAssertEqual(result.successCount, 2)
+        XCTAssertEqual(result.failureCount, 0)
+        XCTAssertEqual(result.skippedCount, 3)
+        XCTAssertEqual(result.wasCancelled, true)
+        XCTAssertTrue(result.messages.isEmpty)
+    }
+
     func testAppleMusicDownloadNotificationGateOnlyReturnsNewActiveVersions() {
         var gate = AppleMusicDownloadNotificationGate(lastNotificationVersion: "run-1:1")
         let previous = AppleMusicRuntimeProgress(
@@ -1710,11 +1756,30 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertTrue(result.standardOutput.contains("tick"))
     }
 
-    func testQEMUStatusRequiresAuthenticatedRegions() {
-        XCTAssertTrue(AppleMusicQEMUProcess.statusIsReady(Data(#"{"code":0,"data":{"regions":["jp"]}}"#.utf8)))
-        XCTAssertFalse(AppleMusicQEMUProcess.statusIsReady(Data(#"{"code":0,"data":{"regions":[]}}"#.utf8)))
-        XCTAssertFalse(AppleMusicQEMUProcess.statusIsReady(Data(#"{"code":1,"data":{"regions":["jp"]}}"#.utf8)))
-        XCTAssertFalse(AppleMusicQEMUProcess.statusIsReady(Data("not json".utf8)))
+    func testQEMUStatusOnlyClearsMarkerOnExplicitLoginRequirement() throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = AppleMusicRuntimeManager(rootURL: root, settingsStore: nil)
+        let wrapper = AppleMusicQEMUProcess(runtimeManager: manager)
+        try FileManager.default.createDirectory(at: manager.wrapperDataDirectory, withIntermediateDirectories: true)
+        let marker = manager.wrapperDataDirectory.appendingPathComponent(".qemu-login-completed")
+        let disk = Data("account disk fixture".utf8)
+        try disk.write(to: manager.qemuDataImageURL)
+        try Data().write(to: marker)
+        func ready(_ json: String) throws -> Bool {
+            try wrapper.reconcileServerStatus(Data(json.utf8))
+        }
+        XCTAssertTrue(try ready(#"{"code":0,"data":{"regions":["jp"]}}"#))
+        XCTAssertTrue(try ready(#"{"code":0,"data":{"regions":["jp"],"auth_state":"authenticated"}}"#))
+        XCTAssertTrue(try ready(#"{"code":0,"data":{"regions":["jp"],"auth_state":"unknown"}}"#))
+        XCTAssertFalse(try ready(#"{"code":0,"data":{"regions":[],"auth_state":"cached"}}"#))
+        XCTAssertFalse(try ready(#"{"code":1,"data":{"regions":["jp"],"auth_state":"login_required"}}"#))
+        XCTAssertFalse(try ready("not json"))
+        XCTAssertTrue(wrapper.loginStatus().isAuthenticated)
+        XCTAssertThrowsError(try ready(#"{"code":0,"data":{"regions":["jp"],"auth_state":"login_required"}}"#))
+        XCTAssertFalse(wrapper.loginStatus().isAuthenticated)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        XCTAssertEqual(try Data(contentsOf: manager.qemuDataImageURL), disk)
     }
 
     func testQEMUArgumentsKeepMutableDiskOutsideVersionedPackage() {
@@ -1850,7 +1915,9 @@ final class GetOudioCoreTests: XCTestCase {
             """
             try Data(stub.utf8).write(to: manager.qemuURL)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: manager.qemuURL.path)
-            _ = try await wrapper.initialize(username: "fixture", password: "fixture", verificationCode: nil, useSystemProxy: false)
+            _ = try await wrapper.initialize(username: "fixture", password: "fixture", verificationCode: nil)
+            let arguments = try String(contentsOf: root.appendingPathComponent("qemu-guest-args.txt"), encoding: .utf8)
+            XCTAssertFalse(arguments.contains("--proxy"))
             try await waitFor(.waitingForVerificationCode)
             XCTAssertThrowsError(try wrapper.prepareForUpdate())
             for invalid in ["12345", "１２３４５６", "123456\n", "1a3456"] {
@@ -2053,32 +2120,6 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertFalse(AppleMusicQEMUProcess.ownsListener(otherIdentity, port: port))
     }
 
-    func testQEMUProxyRejectsCredentialsAndInvalidPorts() {
-        func proxy(_ host: String, _ port: Int = 7897) -> String? {
-            AppleMusicQEMUProcess.proxyURL(from: [
-                kCFNetworkProxiesHTTPEnable as String: 1,
-                kCFNetworkProxiesHTTPProxy as String: host,
-                kCFNetworkProxiesHTTPPort as String: port
-            ])?.absoluteString
-        }
-        XCTAssertNil(proxy("user:pass@example.org"))
-        XCTAssertNil(proxy("example.org\n--login"))
-        XCTAssertNil(proxy("example.org", 0))
-        XCTAssertNil(proxy("example.org", 65536))
-        XCTAssertEqual(proxy("[::1]"), "http://10.0.2.2:7897")
-        XCTAssertEqual(proxy("2001:db8::1"), "http://[2001:db8::1]:7897")
-    }
-
-    func testAppleMusicWrapperRewritesLoopbackSystemProxyForQEMU() {
-        let proxy = AppleMusicQEMUProcess.proxyURL(from: [
-            kCFNetworkProxiesHTTPSEnable as String: 1,
-            kCFNetworkProxiesHTTPSProxy as String: "127.0.0.1",
-            kCFNetworkProxiesHTTPSPort as String: 7897
-        ])
-
-        XCTAssertEqual(proxy?.absoluteString, "http://10.0.2.2:7897")
-    }
-
     func testAppleMusicWrapperLoginPollingPublishesVerificationStateAfterStarting() async {
         let sequence = TestLoginStatusSequence([
             .init(phase: .starting, message: "正在登录并等待 Apple 响应"),
@@ -2166,15 +2207,13 @@ final class GetOudioCoreTests: XCTestCase {
         XCTAssertEqual(AppleMusicRuntimeManager.downloadAttemptCount, 9)
     }
 
-    func testWrapperProxyPreferenceSurvivesWorkerTransportAndDefaultsOffForOldAgents() throws {
-        let settings = AppleMusicRuntimeExecutionSettings(
-            outputDirectoryURL: URL(fileURLWithPath: "/tmp"), defaultFormat: .aac, useSystemProxy: true
-        )
-        let request = AppleMusicRuntimeWorkerRequest(id: UUID(), command: .download, resourceRootPath: nil, executionSettings: settings)
-        let decoded = try JSONDecoder().decode(AppleMusicRuntimeWorkerRequest.self, from: JSONEncoder().encode(request))
-        XCTAssertEqual(decoded.executionSettings?.useSystemProxy, true)
-        let old = Data(#"{"outputDirectoryPath":"/tmp","defaultFormat":"aac"}"#.utf8)
-        XCTAssertNil(try JSONDecoder().decode(AppleMusicRuntimeExecutionSettings.self, from: old).useSystemProxy)
+    func testWorkerDiscardsLegacyProxyPreference() throws {
+        let old = Data(#"{"outputDirectoryPath":"/tmp","defaultFormat":"aac","useSystemProxy":true}"#.utf8)
+        let settings = try JSONDecoder().decode(AppleMusicRuntimeExecutionSettings.self, from: old)
+        XCTAssertEqual(settings.defaultFormat, .aac)
+        XCTAssertEqual(settings.outputDirectoryPath, "/tmp")
+        let encoded = try JSONEncoder().encode(settings)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("useSystemProxy"))
     }
 
     func testAppleMusicRuntimeWorkerRequestKeepsCredentialsInXPCPayloadOnly() throws {
@@ -2185,8 +2224,7 @@ final class GetOudioCoreTests: XCTestCase {
             initializeRequest: AppleMusicRuntimeAgentInitializeRequest(
                 username: "account@example.com",
                 password: "secret-password",
-                verificationCode: nil,
-                useSystemProxy: false
+                verificationCode: nil
             )
         )
 

@@ -126,13 +126,11 @@ public struct AppleMusicRuntimeAgentInitializeRequest: Codable, Equatable, Senda
     public var username: String
     public var password: String
     public var verificationCode: String?
-    public var useSystemProxy: Bool
 
-    public init(username: String, password: String, verificationCode: String?, useSystemProxy: Bool) {
+    public init(username: String, password: String, verificationCode: String?) {
         self.username = username
         self.password = password
         self.verificationCode = verificationCode
-        self.useSystemProxy = useSystemProxy
     }
 }
 
@@ -223,14 +221,12 @@ public final class AppleMusicRuntimeWorkerClient: AppleMusicRuntimeServing {
     public func initializeWrapper(
         username: String,
         password: String,
-        verificationCode: String?,
-        useSystemProxy: Bool
+        verificationCode: String?
     ) async throws -> ConversionSummary {
         try await initializeWrapper(
             username: username,
             password: password,
             verificationCode: verificationCode,
-            useSystemProxy: useSystemProxy,
             requestID: UUID()
         )
     }
@@ -239,7 +235,6 @@ public final class AppleMusicRuntimeWorkerClient: AppleMusicRuntimeServing {
         username: String,
         password: String,
         verificationCode: String?,
-        useSystemProxy: Bool,
         requestID: UUID
     ) async throws -> ConversionSummary {
         let response = try await send(
@@ -248,8 +243,7 @@ public final class AppleMusicRuntimeWorkerClient: AppleMusicRuntimeServing {
             initializeRequest: AppleMusicRuntimeAgentInitializeRequest(
                 username: username,
                 password: password,
-                verificationCode: verificationCode,
-                useSystemProxy: useSystemProxy
+                verificationCode: verificationCode
             )
         )
         return try responseSummary(response)
@@ -334,8 +328,7 @@ public final class AppleMusicRuntimeWorkerClient: AppleMusicRuntimeServing {
         let settings = SettingsStore(container: container)
         return AppleMusicRuntimeExecutionSettings(
             outputDirectoryURL: settings.appleMusicOutputURL,
-            defaultFormat: settings.appleMusicDownloadFormat,
-            useSystemProxy: settings.appleMusicUseSystemProxy
+            defaultFormat: settings.appleMusicDownloadFormat
         )
     }
 
@@ -385,16 +378,14 @@ public final class AppleMusicRuntimeAgentClient: AppleMusicRuntimeServing {
     public func initializeWrapper(
         username: String,
         password: String,
-        verificationCode: String?,
-        useSystemProxy: Bool
+        verificationCode: String?
     ) async throws -> ConversionSummary {
         try await response(
             for: .appleMusicInitialize,
             initializeRequest: .init(
                 username: username,
                 password: password,
-                verificationCode: verificationCode,
-                useSystemProxy: useSystemProxy
+                verificationCode: verificationCode
             )
         ).summary.required("后台 Agent 响应中没有执行摘要。")
     }

@@ -91,6 +91,7 @@ public final class AppleMusicDownloaderEventTracker: @unchecked Sendable {
     private var storedFailureMessage = ""
     private var storedDiagnosticMessage = ""
     private var storedCompletion: AppleMusicDownloaderRunCompletion?
+    private var observedItems = ConversionSummary(successCount: 0, failureCount: 0, messages: [])
 
     public init() {}
 
@@ -113,8 +114,17 @@ public final class AppleMusicDownloaderEventTracker: @unchecked Sendable {
             if let content = event.data?.content {
                 storedContent = content
             }
-            if event.event == "item_failed", let message = event.data?.message, !message.isEmpty {
-                storedFailureMessage = message
+            if event.event == "item_completed" {
+                observedItems.successCount += 1
+            } else if event.event == "item_failed" {
+                if event.data?.code == "unavailable" {
+                    observedItems.skippedCount = (observedItems.skippedCount ?? 0) + 1
+                } else {
+                    observedItems.failureCount += 1
+                    if let message = event.data?.message, !message.isEmpty {
+                        storedFailureMessage = message
+                    }
+                }
             }
             if event.event == "diagnostic", let message = event.data?.message, !message.isEmpty {
                 storedDiagnosticMessage = message
@@ -157,6 +167,11 @@ public final class AppleMusicDownloaderEventTracker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return storedDiagnosticMessage
+    }
+
+    // Only use individual events if the process stopped before run_completed.
+    var interruptedItems: ConversionSummary? {
+        lock.withLock { storedCompletion == nil ? observedItems : nil }
     }
 
     public var completion: AppleMusicDownloaderRunCompletion? {

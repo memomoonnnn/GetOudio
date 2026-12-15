@@ -7,7 +7,6 @@ final class AppleMusicSettingsModel: ObservableObject {
     @Published var appleMusicOutputURL: URL
     @Published var appleMusicDownloadFormat: AppleMusicDownloadFormat
     @Published var isAppleMusicDownloadEnabled: Bool
-    @Published var appleMusicUseSystemProxy: Bool
     @Published var appleMusicRuntimeStatuses: [AppleMusicRuntimeComponentStatus] = []
     @Published var appleMusicRuntimeMessage = "尚未检测"
     @Published var appleMusicRuntimeProgress: AppleMusicRuntimeProgress?
@@ -25,7 +24,6 @@ final class AppleMusicSettingsModel: ObservableObject {
     private let store: SettingsStore
     private let appleMusicAgentClient: AppleMusicRuntimeAgentClient
     private let appleMusicDownloadService: AppleMusicDownloadService
-    private var latestAppleMusicWrapperLoginSnapshotRevision: UInt64 = 0
 
     init(container: AgentDataStore, store: SettingsStore) {
         self.store = store
@@ -34,7 +32,6 @@ final class AppleMusicSettingsModel: ObservableObject {
         appleMusicOutputURL = store.appleMusicOutputURL
         appleMusicDownloadFormat = store.appleMusicDownloadFormat
         isAppleMusicDownloadEnabled = store.isAppleMusicDownloadEnabled
-        appleMusicUseSystemProxy = store.appleMusicUseSystemProxy
     }
 
     var canStopAppleMusicDownload: Bool {
@@ -67,11 +64,6 @@ final class AppleMusicSettingsModel: ObservableObject {
     func setAppleMusicDownloadFormat(_ format: AppleMusicDownloadFormat) {
         appleMusicDownloadFormat = format
         store.appleMusicDownloadFormat = format
-    }
-
-    func setAppleMusicUseSystemProxy(_ isEnabled: Bool) {
-        appleMusicUseSystemProxy = isEnabled
-        store.appleMusicUseSystemProxy = isEnabled
     }
 
     func stopAppleMusicDownload() {
@@ -166,8 +158,7 @@ final class AppleMusicSettingsModel: ObservableObject {
         let summary = await appleMusicDownloadService.initializeWrapper(
             username: username,
             password: password,
-            verificationCode: nil,
-            useSystemProxy: appleMusicUseSystemProxy
+            verificationCode: nil
         )
         if summary.failureCount == 0 {
             appleMusicInitializationRequestMessage = nil
@@ -192,10 +183,14 @@ final class AppleMusicSettingsModel: ObservableObject {
 
     func monitorAppleMusicRuntimeEvents() async {
         while !Task.isCancelled {
+            // Worker revisions restart after idle exit. Agent revisions order the entire subscription.
+            var lastRevision: UInt64?
             for await event in appleMusicAgentClient.events() {
                 guard !Task.isCancelled else { return }
-                if let snapshot = event.loginSnapshot {
-                    applyAppleMusicWrapperLoginSnapshot(snapshot)
+                if let lastRevision, event.revision <= lastRevision { continue }
+                lastRevision = event.revision
+                if let snapshot = event.loginSnapshot, snapshot.status != appleMusicWrapperLoginStatus {
+                    applyAppleMusicWrapperLoginStatus(snapshot.status)
                 }
                 applyAppleMusicRuntimeProgress(event.progress)
             }
@@ -220,12 +215,6 @@ final class AppleMusicSettingsModel: ObservableObject {
         }
     }
 
-    private func applyAppleMusicWrapperLoginSnapshot(_ snapshot: AppleMusicWrapperLoginSnapshot) {
-        guard snapshot.revision > latestAppleMusicWrapperLoginSnapshotRevision else { return }
-        latestAppleMusicWrapperLoginSnapshotRevision = snapshot.revision
-        applyAppleMusicWrapperLoginStatus(snapshot.status)
-    }
-
     private func applyAppleMusicRuntimeProgress(_ progress: AppleMusicRuntimeProgress?) {
         appleMusicRuntimeProgress = progress
         if let statuses = progress?.statuses {
@@ -237,8 +226,9 @@ final class AppleMusicSettingsModel: ObservableObject {
     }
 
     private func applyAppleMusicWrapperLoginStatus(_ status: AppleMusicWrapperLoginStatus) {
+        let wasAuthenticated = appleMusicWrapperLoginStatus.isAuthenticated
         appleMusicWrapperLoginStatus = status
-        if status.isInProgress || status.isAuthenticated || status.phase == .failed {
+        if wasAuthenticated || status.isInProgress || status.isAuthenticated || status.phase == .failed {
             appleMusicInitializationRequestMessage = nil
         }
     }

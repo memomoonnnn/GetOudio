@@ -155,7 +155,7 @@ struct DashboardView: View {
                                     .disabled(backgroundAgentAuthorization.isChangingRegistration)
                             }
 
-                            Text("为了避免窗口的打扰，「Get Oudio」需要后台进程处理所有任务。由于我没有支付Apple的开发者年费……所以只能在此用传统手段注册和注销它们。")
+                            Text("为了避免任何显式窗口，「Get Oudio」依靠一个按需启用的后台进程处理所有任务。因为我没有支付Apple的开发者年费的缘故……只能在此用传统手段注册和注销它们。")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
 
@@ -199,10 +199,10 @@ struct DashboardView: View {
                             }
                             .buttonStyle(.bordered)
 
-                            Text(verbatim: "@紙葉 かみば")
+                            Text(verbatim: "@紙葉Shiyouka")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.secondary)
-                                .accessibilityLabel("作者：紙葉 かみば")
+                                .accessibilityLabel("作者：紙葉Shiyouka")
                         }
                     }
 

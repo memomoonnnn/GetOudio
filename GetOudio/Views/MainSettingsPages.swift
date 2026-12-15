@@ -536,12 +536,6 @@ struct AppleMusicSettingsPage: View {
                         .frame(maxWidth: 280)
                 }
 
-                Toggle("使用系统代理", isOn: Binding(
-                    get: { viewModel.appleMusicUseSystemProxy },
-                    set: { viewModel.setAppleMusicUseSystemProxy($0) }
-                ))
-                .toggleStyle(.switch)
-
                 HStack(spacing: 12) {
                     Button {
                         Task { await initializeWrapper() }

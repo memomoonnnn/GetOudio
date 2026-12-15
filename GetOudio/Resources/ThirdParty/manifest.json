@@ -21,7 +21,7 @@
     {
       "id": "appleMusicWrapperLiteQEMU",
       "name": "Apple Music wrapper-lite QEMU",
-      "version": "lite-qemu-3c05cb7",
+      "version": "lite-qemu-d6d1ff8",
       "platform": "macos-arm64",
       "upstream": "https://github.com/memomoonnnn/wrapper",
       "notes": "The non-sandbox Runtime Worker downloads a SHA-256-pinned QEMU package into the external managed runtime. The mutable account data.img is kept outside the versioned package."

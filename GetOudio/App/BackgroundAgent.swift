@@ -30,11 +30,16 @@ final class BackgroundAgent: NSObject, NSXPCListenerDelegate, BackgroundAgentXPC
         )
         self.taskCoordinator = taskCoordinator
         let notificationDispatcher = self.notificationDispatcher
+        let appleMusicState = self.appleMusicState
         jobScheduler = JobQueueScheduler(
             queue: try JobQueue(container: store),
             notifications: notificationService,
             execute: { jobs in
                 await taskCoordinator.process(jobs)
+                if jobs.contains(where: { if case .appleMusicDownload = $0.operation { true } else { false } }),
+                   let snapshot = try? await appleMusicWorker.wrapperLoginSnapshot() {
+                    appleMusicState.publish(loginSnapshot: snapshot)
+                }
                 await notificationDispatcher.dispatch()
             }
         )
@@ -246,7 +251,6 @@ final class BackgroundAgent: NSObject, NSXPCListenerDelegate, BackgroundAgentXPC
                         username: value.username,
                         password: value.password,
                         verificationCode: value.verificationCode,
-                        useSystemProxy: value.useSystemProxy,
                         requestID: request.id
                     )
                 }

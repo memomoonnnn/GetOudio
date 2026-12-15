@@ -29,10 +29,7 @@ public final class AppleMusicDownloadService {
         self.runner = runner
         self.componentManager = componentManager
         self.runtimeManager = runtimeManager
-        self.wrapperRuntime = wrapperRuntime ?? AppleMusicWrapperRuntime(
-            runtimeManager: runtimeManager,
-            settingsStore: settingsStore
-        )
+        self.wrapperRuntime = wrapperRuntime ?? AppleMusicWrapperRuntime(runtimeManager: runtimeManager)
         self.settingsStore = settingsStore
         self.executionSettings = executionSettings
         self.agentClient = agentClient
@@ -77,8 +74,7 @@ public final class AppleMusicDownloadService {
     public func initializeWrapper(
         username: String,
         password: String,
-        verificationCode: String?,
-        useSystemProxy: Bool
+        verificationCode: String?
     ) async -> ConversionSummary {
         if useAgent {
             do {
@@ -88,8 +84,7 @@ public final class AppleMusicDownloadService {
                 return try await agentClient.initializeWrapper(
                     username: username,
                     password: password,
-                    verificationCode: verificationCode,
-                    useSystemProxy: useSystemProxy
+                    verificationCode: verificationCode
                 )
             } catch {
                 return ConversionSummary(successCount: 0, failureCount: 1, messages: [error.localizedDescription])
@@ -99,8 +94,7 @@ public final class AppleMusicDownloadService {
         return await initializeWrapperDirect(
             username: username,
             password: password,
-            verificationCode: verificationCode,
-            useSystemProxy: useSystemProxy
+            verificationCode: verificationCode
         )
     }
 
@@ -129,14 +123,12 @@ public final class AppleMusicDownloadService {
             return ConversionSummary(successCount: 0, failureCount: 0, messages: ["没有 Apple Music 下载任务。"])
         }
 
+        var summary = ConversionSummary(successCount: 0, failureCount: 0, messages: [])
+        var remaining = downloadJobs.count
         do {
             try runtimeManager.ensureEnabledAndInstalled()
-        } catch {
-            return ConversionSummary(successCount: 0, failureCount: downloadJobs.count, messages: [error.localizedDescription])
-        }
-
-        do {
             try await wrapperRuntime.ensureServerRunning()
+            try await wrapperRuntime.verifySession()
             let executableURL = try componentManager.executableURL(for: .appleMusicDownloader)
             guard let outputDirectory = executionSettings?.outputDirectoryURL ?? settingsStore?.appleMusicOutputURL else {
                 throw ProcessRunnerError.processFailed("Apple Music 下载缺少输出目录设置。")
@@ -147,20 +139,18 @@ public final class AppleMusicDownloadService {
                 outputDirectory: outputDirectory
             )
 
-            var successCount = 0
-            var failureCount = 0
-            var messages: [String] = []
             for job in downloadJobs {
                 let format = resolvedFormat(for: job)
                 let arguments = Self.downloaderArguments(for: job, format: format)
                 let isSingleTrack = Self.shouldDownloadAsSingleSong(job.fileURL)
                 var lastFailureMessage = ""
                 var completed = false
-                var completion: AppleMusicDownloaderRunCompletion?
+                var cancelled = false
+                var finalAttempt: AppleMusicDownloaderEventTracker?
 
                 for attempt in 1...Self.maxDownloadAttempts {
                     if isDownloadCancellationRequested() {
-                        lastFailureMessage = "Apple Music 下载已由用户停止。"
+                        cancelled = true
                         break
                     }
 
@@ -186,79 +176,62 @@ public final class AppleMusicDownloadService {
                         shouldTerminate: { self.isDownloadCancellationRequested() }
                     )
 
-                    let fallbackMessage = result.standardError.isEmpty ? result.standardOutput : result.standardError
-                    let rawMessage = eventTracker.failureMessage.isEmpty ? fallbackMessage : eventTracker.failureMessage
                     if result.succeeded, eventTracker.completionStatus == "completed" {
-                        completion = eventTracker.completion
                         completed = true
-                        break
-                    }
-
-                    if isDownloadCancellationRequested() {
-                        lastFailureMessage = AppleMusicDownloadMessageFormatter.coreMessage(from: rawMessage)
-                        if lastFailureMessage.isEmpty {
-                            lastFailureMessage = "Apple Music 下载已由用户停止。"
-                        } else {
-                            lastFailureMessage = "Apple Music 下载已由用户停止。\n\(lastFailureMessage)"
+                    } else if isDownloadCancellationRequested() {
+                        cancelled = true
+                    } else {
+                        let fallback = result.standardError.isEmpty ? result.standardOutput : result.standardError
+                        let rawMessage = eventTracker.failureMessage.isEmpty ? fallback : eventTracker.failureMessage
+                        lastFailureMessage = downloadFailureMessage(from: eventTracker, fallback: fallback)
+                        if result.succeeded, eventTracker.completionStatus == nil {
+                            lastFailureMessage = "Apple Music 下载未返回完成状态。"
                         }
-                        break
+                        if !result.succeeded, eventTracker.completionStatus != "partial",
+                           attempt < Self.maxDownloadAttempts, Self.shouldRetryDownload(after: rawMessage) {
+                            DiagnosticLog.append("Apple Music download retry \(attempt) for \(job.fileURL.absoluteString): \(lastFailureMessage)")
+                            continue
+                        }
                     }
-
-                    lastFailureMessage = downloadFailureMessage(from: eventTracker, fallback: fallbackMessage)
-                    if result.succeeded, eventTracker.completionStatus == nil {
-                        lastFailureMessage = "Apple Music 下载未返回完成状态。"
-                    }
-                    if result.succeeded, eventTracker.completionStatus != nil {
-                        completion = eventTracker.completion
-                        break
-                    }
-                    if Self.shouldRetryDownload(after: rawMessage), attempt < Self.maxDownloadAttempts {
-                        DiagnosticLog.append("Apple Music download retry \(attempt) for \(job.fileURL.absoluteString): \(lastFailureMessage)")
-                        continue
-                    }
-                    completion = eventTracker.completion
+                    finalAttempt = eventTracker
                     break
                 }
 
-                if let completion {
-                    successCount += completion.completed
-                    failureCount += completion.failures
-                }
-
-                if completed {
-                    writeDownloadProgress("Apple Music 下载完成", completed: 1, active: false)
-                } else {
-                    if completion?.failures == 0 {
-                        failureCount += 1
-                    }
-                    messages.append(lastFailureMessage.isEmpty ? "Apple Music 下载失败。" : lastFailureMessage)
-                    let finalMessage = isDownloadCancellationRequested()
-                        ? "Apple Music 下载已停止"
-                        : "Apple Music 下载失败"
-                    writeDownloadProgress(finalMessage, completed: 1, active: false)
+                let message = summary.recordDownload(
+                    finalAttempt?.completion, interruptedItems: finalAttempt?.interruptedItems,
+                    succeeded: completed, cancelled: cancelled, failureMessage: lastFailureMessage
+                )
+                remaining -= 1
+                writeDownloadProgress(message, completed: 1, active: false)
+                if cancelled { break }
+                if !completed && finalAttempt?.completionStatus != "partial" {
+                    try await wrapperRuntime.verifySession()
                 }
             }
-
-            return ConversionSummary(successCount: successCount, failureCount: failureCount, messages: messages)
         } catch {
-            writeDownloadProgress("Apple Music 下载失败：\(error.localizedDescription)", completed: 1, active: false)
-            return ConversionSummary(successCount: 0, failureCount: downloadJobs.count, messages: [error.localizedDescription])
+            if isDownloadCancellationRequested() {
+                let message = summary.recordDownload(nil, succeeded: false, cancelled: true, failureMessage: "")
+                writeDownloadProgress(message, completed: 1, active: false)
+            } else {
+                summary.failureCount += remaining
+                summary.messages.append(error.localizedDescription)
+                writeDownloadProgress("Apple Music 下载失败：\(error.localizedDescription)", completed: 1, active: false)
+            }
         }
+        return summary
     }
 
     private func initializeWrapperDirect(
         username: String,
         password: String,
-        verificationCode: String?,
-        useSystemProxy: Bool
+        verificationCode: String?
     ) async -> ConversionSummary {
         do {
             try runtimeManager.ensureEnabledAndInstalled()
             let result = try await wrapperRuntime.initialize(
                 username: username,
                 password: password,
-                verificationCode: verificationCode,
-                useSystemProxy: useSystemProxy
+                verificationCode: verificationCode
             )
             if result.succeeded {
                 return ConversionSummary(
@@ -448,5 +421,34 @@ public final class AppleMusicDownloadService {
             isActive: active,
             notificationVersion: notificationVersion
         ))
+    }
+}
+
+extension ConversionSummary {
+    // Only the final attempt counts. Downloader reports unavailable and non-song items as warnings.
+    mutating func recordDownload(
+        _ completion: AppleMusicDownloaderRunCompletion?,
+        interruptedItems: ConversionSummary? = nil,
+        succeeded: Bool,
+        cancelled: Bool,
+        failureMessage: String
+    ) -> String {
+        if completion == nil, let interruptedItems { merge(interruptedItems) }
+        successCount += completion?.completed ?? 0
+        failureCount += completion?.failures ?? 0
+        if let skipped = completion?.warnings, skipped > 0 {
+            skippedCount = (skippedCount ?? 0) + skipped
+        }
+        if cancelled {
+            wasCancelled = true
+            return "Apple Music 下载已停止"
+        }
+        if succeeded { return "Apple Music 下载完成" }
+        if let completion, completion.status == "partial", completion.warnings > 0, completion.failures == 0 {
+            return "Apple Music 下载部分完成"
+        }
+        if (completion?.failures ?? interruptedItems?.failureCount ?? 0) == 0 { failureCount += 1 }
+        messages.append(failureMessage.isEmpty ? "Apple Music 下载失败。" : failureMessage)
+        return "Apple Music 下载失败"
     }
 }

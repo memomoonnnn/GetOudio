@@ -42,8 +42,8 @@ public struct BackgroundServiceIdentity: Codable, Equatable, Sendable {
         case runtimeWorker
     }
 
-    public static let backgroundAgentProtocolVersion = 2
-    public static let runtimeWorkerProtocolVersion = 2
+    public static let backgroundAgentProtocolVersion = 3
+    public static let runtimeWorkerProtocolVersion = 3
 
     public var service: Service
     public var protocolVersion: Int
