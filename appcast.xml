@@ -6,6 +6,16 @@
         <description>Get Oudio release updates.</description>
         <language>zh-CN</language>
         <item>
+            <title>1.4.1</title>
+            <pubDate>Wed, 16 Dec 2026 00:41:56 +0800</pubDate>
+            <link>https://github.com/memomoonnnn/GetOudio/releases</link>
+            <sparkle:version>10</sparkle:version>
+            <sparkle:shortVersionString>1.4.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/memomoonnnn/GetOudio/releases/download/v1.4.1/GetOudio.dmg" length="14485854" type="application/octet-stream" sparkle:edSignature="Xr322GoXILS9QNz33fPt4tB6Jk7oMzeKF9E+Qx8OFM8C7cB0ncC1wQycAthSorCwl51p3lqur26NTJ6G4N0WBw=="/>
+        </item>
+        <item>
             <title>1.3.1</title>
             <pubDate>Sun, 30 Aug 2026 14:34:13 +0800</pubDate>
             <link>https://github.com/memomoonnnn/GetOudio/releases</link>
